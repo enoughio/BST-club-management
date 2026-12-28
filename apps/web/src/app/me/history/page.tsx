@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { ageBracket, ageOn, gradeLabel, roleIcon } from "@/lib/child";
-import { feePeriodPhrase, money, titleCase, when } from "@/lib/format";
+import { feePeriodLabel, feePeriodPhrase, money, titleCase, when } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import type { AgendaItem, Meeting } from "@/lib/types";
 
@@ -53,7 +53,7 @@ export default function HistoryPage() {
                 <p className="font-medium">{row.club.name}</p>
                 {row.transferredAt && <Badge className="bg-blue-100 text-blue-900">Transferred</Badge>}
               </div>
-              <p className="text-sm text-muted-foreground">{row.club.city} · {titleCase(row.status)}{row.feePeriod ? ` · ${titleCase(row.feePeriod)} (${feePeriodPhrase(row.feePeriod)})` : ""}</p>
+              <p className="text-sm text-muted-foreground">{row.club.city} · {titleCase(row.status)}{row.feePeriod ? ` · ${feePeriodLabel(row.feePeriod)} (${feePeriodPhrase(row.feePeriod)})` : ""}</p>
               <p className="text-sm">{row.transferredAt ? "Original join date" : "Joined"} {when(row.joinedAt)}{row.periodEndsAt ? ` · current period ends ${when(row.periodEndsAt)}` : ""}{row.endedAt ? ` · ended ${when(row.endedAt)}` : ""}</p>
               <AgeGroup joinedAt={row.joinedAt} gradeAtJoin={row.gradeAtJoin} dateOfBirth={user?.dateOfBirth} />
             </Card>

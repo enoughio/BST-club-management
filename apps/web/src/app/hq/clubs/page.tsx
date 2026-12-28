@@ -15,7 +15,7 @@ import { ApiError, api, fileUrl } from "@/lib/api";
 import { money, titleCase, when } from "@/lib/format";
 import type { Club } from "@/lib/types";
 
-const emptyForm = { name: "", city: "", meetingSchedule: "", charterDate: "", membershipFeeAmount: "1500", quarterlyFeeAmount: "", electionIntervalMonths: "6", currency: "INR", status: "ACTIVE" };
+const emptyForm = { name: "", city: "", meetingSchedule: "", charterDate: "", membershipFeeAmount: "1500", halfYearFeeAmount: "", quarterlyFeeAmount: "", registrationFeeAmount: "", electionIntervalMonths: "6", currency: "INR", status: "ACTIVE" };
 
 type Filter = "ALL" | "ACTIVE" | "INACTIVE" | "PROVISIONAL";
 type Sort = "name" | "members" | "activity";
@@ -69,10 +69,22 @@ export default function HqClubsPage() {
 
   async function createClub(event: React.FormEvent) {
     event.preventDefault();
+    const halfYearText = form.halfYearFeeAmount.trim();
     const quarterlyText = form.quarterlyFeeAmount.trim();
+    const registrationText = form.registrationFeeAmount.trim();
+    const halfYearMinor = halfYearText ? Math.round(Number(halfYearText) * 100) : null;
     const quarterlyMinor = quarterlyText ? Math.round(Number(quarterlyText) * 100) : null;
+    const registrationMinor = registrationText ? Math.round(Number(registrationText) * 100) : null;
+    if (halfYearMinor !== null && (!Number.isFinite(halfYearMinor) || halfYearMinor <= 0)) {
+      toast.error("6-month fee must be a positive amount, or left empty");
+      return;
+    }
     if (quarterlyMinor !== null && (!Number.isFinite(quarterlyMinor) || quarterlyMinor <= 0)) {
-      toast.error("Quarterly fee must be a positive amount, or left empty for annual membership only");
+      toast.error("3-month fee must be a positive amount, or left empty");
+      return;
+    }
+    if (registrationMinor !== null && (!Number.isFinite(registrationMinor) || registrationMinor <= 0)) {
+      toast.error("Registration fee must be a positive amount, or left empty");
       return;
     }
     try {
@@ -85,7 +97,9 @@ export default function HqClubsPage() {
           charterDate: form.charterDate,
           status: form.status,
           membershipFeeAmount: Math.round(Number(form.membershipFeeAmount) * 100),
+          halfYearFeeAmount: halfYearMinor,
           quarterlyFeeAmount: quarterlyMinor,
+          registrationFeeAmount: registrationMinor,
           currency: form.currency,
           electionIntervalMonths: Number(form.electionIntervalMonths),
         }),
@@ -128,7 +142,7 @@ export default function HqClubsPage() {
 
   return (
     <div>
-      <PageIntro title="Clubs" lede={`${clubs.length} club${clubs.length === 1 ? "" : "s"} · each has one current Club Admin.`} actions={<Button onClick={() => setOpen(true)}>Add club</Button>} />
+      <PageIntro title="Clubs" lede={`${clubs.length} club${clubs.length === 1 ? "" : "s"} · each can have more than one Club Admin.`} actions={<Button onClick={() => setOpen(true)}>Add club</Button>} />
 
       {paused.length > 0 && filter !== "INACTIVE" && (
         <div className="mb-4 flex items-start gap-3 rounded-lg border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-950">
@@ -173,15 +187,15 @@ export default function HqClubsPage() {
                   <dl className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
                     <div className="flex items-start gap-2"><CalendarDays className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" /><div><dt className="text-xs text-muted-foreground">Meeting schedule</dt><dd>{club.meetingSchedule || "Not set"}</dd></div></div>
                     <div className="flex items-start gap-2"><Vote className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" /><div><dt className="text-xs text-muted-foreground">Election cycle</dt><dd>Every {club.electionIntervalMonths} months · next {when(club.nextElectionAt)}</dd></div></div>
-                    <div className="flex items-start gap-2"><IndianRupee className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" /><div><dt className="text-xs text-muted-foreground">Fees</dt><dd>{money(club.membershipFeeAmount, club.currency)} per year</dd><dd className="text-muted-foreground">{club.quarterlyFeeAmount == null ? "Annual only" : `${money(club.quarterlyFeeAmount, club.currency)} per quarter`}</dd></div></div>
+                    <div className="flex items-start gap-2"><IndianRupee className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" /><div><dt className="text-xs text-muted-foreground">Fees</dt><dd>{money(club.membershipFeeAmount, club.currency)} for 1 year</dd><dd className="text-muted-foreground">{[club.halfYearFeeAmount == null ? null : `${money(club.halfYearFeeAmount, club.currency)} for 6 months`, club.quarterlyFeeAmount == null ? null : `${money(club.quarterlyFeeAmount, club.currency)} for 3 months`, club.registrationFeeAmount ? `${money(club.registrationFeeAmount, club.currency)} registration` : null].filter(Boolean).join(" · ") || "1 year only"}</dd></div></div>
                   </dl>
                   <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
                     <Users className="h-4 w-4 text-muted-foreground" />
                     <span className="text-muted-foreground">Club Admin:</span>
-                    {club.currentAdmin ? (
+                    {(club.currentAdmins?.length ? club.currentAdmins : club.currentAdmin ? [club.currentAdmin] : []).length ? (
                       <>
-                        <span className="font-medium">{club.currentAdmin.name}</span>
-                        <button type="button" className="rounded p-1 text-muted-foreground hover:bg-muted" title={`Copy ${club.currentAdmin.email}`} aria-label="Copy admin email" onClick={(event) => { event.stopPropagation(); copy(club.currentAdmin!.email); }}><Copy className="h-3.5 w-3.5" /></button>
+                        <span className="font-medium">{(club.currentAdmins?.length ? club.currentAdmins : [club.currentAdmin!]).map((admin) => admin.name).join(", ")}</span>
+                        <button type="button" className="rounded p-1 text-muted-foreground hover:bg-muted" title="Copy admin email" aria-label="Copy admin email" onClick={(event) => { event.stopPropagation(); copy((club.currentAdmins?.[0] || club.currentAdmin)!.email); }}><Copy className="h-3.5 w-3.5" /></button>
                       </>
                     ) : <span className="text-yellow-800">Not appointed</span>}
                   </div>
@@ -220,7 +234,7 @@ export default function HqClubsPage() {
         pending={busy}
         destructive={action?.kind === "suspend"}
         title={action?.kind === "suspend" ? `Suspend ${action.club.name}?` : action?.kind === "reactivate" ? `Reactivate ${action.club.name}?` : `Reset the Club Admin password for ${action?.club.name}?`}
-        description={action?.kind === "suspend" ? "The club is marked Inactive and shown as paused. Members keep their accounts; nobody is emailed. This change is recorded in the audit log." : action?.kind === "reactivate" ? "The club returns to Active status. This change is recorded in the audit log." : `${action?.club.currentAdmin?.name || "The admin"} receives a one-hour reset link at ${action?.club.currentAdmin?.email || "their email"}. Their current password keeps working until they use it.`}
+        description={action?.kind === "suspend" ? "The club is marked Inactive and shown as paused. Members keep their accounts; nobody is emailed. This change is recorded in the audit log." : action?.kind === "reactivate" ? "The club returns to Active status. This change is recorded in the audit log." : "Each current Club Admin receives a one-hour reset link. Current passwords keep working until they use it."}
         confirmLabel={action?.kind === "suspend" ? "Suspend" : action?.kind === "reactivate" ? "Reactivate" : "Send reset link"}
         onConfirm={() => void runAction()}
       />
@@ -238,8 +252,10 @@ export default function HqClubsPage() {
               <option value="PROVISIONAL">Provisional</option>
             </Select>
           </Field>
-          <Field label="Annual fee (rupees, per year)"><Input value={form.membershipFeeAmount} onChange={(event) => setForm({ ...form, membershipFeeAmount: event.target.value })} required /></Field>
-          <Field label="Quarterly fee (rupees, per quarter)"><Input value={form.quarterlyFeeAmount} placeholder="Leave empty for annual only" onChange={(event) => setForm({ ...form, quarterlyFeeAmount: event.target.value })} /></Field>
+          <Field label="1 year fee (rupees)"><Input value={form.membershipFeeAmount} onChange={(event) => setForm({ ...form, membershipFeeAmount: event.target.value })} required /></Field>
+          <Field label="6 month fee (rupees)"><Input value={form.halfYearFeeAmount} placeholder="Leave empty to hide this tenure" onChange={(event) => setForm({ ...form, halfYearFeeAmount: event.target.value })} /></Field>
+          <Field label="3 month fee (rupees)"><Input value={form.quarterlyFeeAmount} placeholder="Leave empty to hide this tenure" onChange={(event) => setForm({ ...form, quarterlyFeeAmount: event.target.value })} /></Field>
+          <Field label="Registration fee (rupees)"><Input value={form.registrationFeeAmount} placeholder="Leave empty for no registration fee" onChange={(event) => setForm({ ...form, registrationFeeAmount: event.target.value })} /></Field>
           <Field label="Currency"><Select value={form.currency} onChange={(event) => setForm({ ...form, currency: event.target.value })}><option>INR</option></Select></Field>
           <Field label="Election interval (months)"><Input value={form.electionIntervalMonths} onChange={(event) => setForm({ ...form, electionIntervalMonths: event.target.value })} required /></Field>
           <Button type="submit">Create club</Button>

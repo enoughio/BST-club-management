@@ -7,7 +7,7 @@ import { Field } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -15,9 +15,13 @@ export default function ForgotPasswordPage() {
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    await api("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
-    setSent(true);
-    toast.success("If that account exists, a reset email is on its way.");
+    try {
+      await api("/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
+      setSent(true);
+      toast.success("If that account exists, a reset email is on its way.");
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : "Could not send reset email");
+    }
   }
 
   return (

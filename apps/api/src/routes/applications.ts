@@ -3,7 +3,9 @@ import { z } from "zod";
 import { assertClubAdmin, requireUser } from "../lib/access";
 import { activatePaidApplication, type ApplicationForm } from "../lib/activation";
 import { randomToken } from "../lib/auth";
+import { assertMemberAge } from "../lib/age";
 import { addDays } from "../lib/dates";
+import { chargeAmount, FEE_PERIODS } from "../lib/fees";
 import { HttpError } from "../lib/errors";
 import { asyncHandler } from "../lib/http";
 import { sendApplicationLink } from "../lib/mailer";
@@ -121,7 +123,9 @@ applicationsRouter.get(
         name: application.club.name,
         city: application.club.city,
         membershipFeeAmount: application.club.membershipFeeAmount,
+        halfYearFeeAmount: application.club.halfYearFeeAmount,
         quarterlyFeeAmount: application.club.quarterlyFeeAmount,
+        registrationFeeAmount: application.club.registrationFeeAmount,
         currency: application.club.currency,
       },
       razorpay: { configured: razorpayConfigured(), keyId: razorpayKeyId() },
@@ -134,15 +138,13 @@ applicationsRouter.post(
   asyncHandler(async (req, res) => {
     const application = await loadOpenApplication(req.params.token);
     if (application.status !== "OPEN") throw new HttpError(400, "This application is already finished");
-    const body = formSchema.extend({ feePeriod: z.enum(["ANNUAL", "QUARTERLY"]) }).parse(req.body);
+    const body = formSchema.extend({ feePeriod: z.enum(FEE_PERIODS) }).parse(req.body);
     const { feePeriod, ...form } = body;
     if (form.email.toLowerCase() !== application.email) {
       throw new HttpError(400, "Email must match the invitation");
     }
-    if (feePeriod === "QUARTERLY" && application.club.quarterlyFeeAmount == null) {
-      throw new HttpError(400, "This club does not offer quarterly membership");
-    }
-    const amount = feePeriod === "QUARTERLY" ? application.club.quarterlyFeeAmount! : application.club.membershipFeeAmount;
+    assertMemberAge(form.dateOfBirth);
+    const amount = chargeAmount(application.club, feePeriod, application.kind);
     const order = await createRazorpayOrder(amount, application.club.currency, application.id);
     await prisma.membershipApplication.update({
       where: { id: application.id },

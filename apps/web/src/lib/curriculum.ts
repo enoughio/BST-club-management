@@ -22,6 +22,7 @@ export type CurriculumProject = {
   title: string;
   description: string | null;
   evaluationCriteria: string | null;
+  deadlineDays?: number | null;
   materials: LearningMaterial[];
 };
 

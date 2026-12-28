@@ -24,9 +24,23 @@ export function addUtcMonths(date: Date, months: number) {
   return next;
 }
 
-/** Membership end: one year for annual, three months for quarterly, from the payment or activation date. */
-export function periodEndsAt(start: Date, feePeriod: "ANNUAL" | "QUARTERLY") {
-  return addUtcMonths(start, feePeriod === "QUARTERLY" ? 3 : 12);
+export type FeePeriodName = "ANNUAL" | "HALF_YEAR" | "QUARTERLY";
+
+export function periodMonths(feePeriod: FeePeriodName) {
+  if (feePeriod === "QUARTERLY") return 3;
+  if (feePeriod === "HALF_YEAR") return 6;
+  return 12;
+}
+
+/** Membership end: 3 months, 6 months, or 1 year from the payment or activation date. */
+export function periodEndsAt(start: Date, feePeriod: FeePeriodName) {
+  return addUtcMonths(start, periodMonths(feePeriod));
+}
+
+export function addUtcDays(date: Date, days: number) {
+  const next = new Date(date.getTime());
+  next.setUTCDate(next.getUTCDate() + days);
+  return next;
 }
 
 export function parseDateOnly(value: string) {

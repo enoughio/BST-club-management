@@ -7,7 +7,8 @@ import { Field } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { ApiError, api } from "@/lib/api";
-import { feePeriodPhrase, money } from "@/lib/format";
+import { memberAgeError } from "@/lib/child";
+import { feePeriodLabel, feePeriodPhrase, money, offeredFeePeriods, tenureFeeMinor } from "@/lib/format";
 import type { FeePeriod } from "@/lib/types";
 
 type FormState = {
@@ -35,7 +36,7 @@ type FormState = {
 
 type Payload = {
   application: { email: string; kind: string; status: string; form: Partial<FormState> | null };
-  club: { name: string; city: string; membershipFeeAmount: number; quarterlyFeeAmount?: number | null; currency: string };
+  club: { name: string; city: string; membershipFeeAmount: number; halfYearFeeAmount?: number | null; quarterlyFeeAmount?: number | null; registrationFeeAmount?: number | null; currency: string };
   razorpay: { configured: boolean; keyId: string };
 };
 
@@ -76,13 +77,18 @@ export default function ApplyPage() {
     setForm((current) => ({ ...current, [key]: value }));
   }
 
-  const offersQuarterly = typeof payload?.club.quarterlyFeeAmount === "number";
-  const selectedPeriod: FeePeriod = offersQuarterly && feePeriod === "QUARTERLY" ? "QUARTERLY" : "ANNUAL";
+  const periods = payload ? offeredFeePeriods(payload.club) : (["ANNUAL"] as FeePeriod[]);
+  const selectedPeriod: FeePeriod = periods.includes(feePeriod) ? feePeriod : "ANNUAL";
 
   async function pay() {
     if (!payload) return;
     if (!form.name || !form.email) {
       toast.error("Name and email are required");
+      return;
+    }
+    const ageError = memberAgeError(form.dateOfBirth);
+    if (ageError) {
+      toast.error(ageError);
       return;
     }
     setPaying(true);
@@ -140,8 +146,12 @@ export default function ApplyPage() {
   }
 
   const joining = payload.application.kind !== "REINSTATE";
-  const charge = selectedPeriod === "QUARTERLY" ? payload.club.quarterlyFeeAmount ?? payload.club.membershipFeeAmount : payload.club.membershipFeeAmount;
-  const chargeLabel = `${money(charge, payload.club.currency)} ${feePeriodPhrase(selectedPeriod)}`;
+  const tenure = tenureFeeMinor(payload.club, selectedPeriod);
+  const registration = joiningFee(payload);
+  const charge = tenure + registration;
+  const chargeLabel = registration
+    ? `${money(charge, payload.club.currency)} (${money(tenure, payload.club.currency)} ${feePeriodPhrase(selectedPeriod)} + ${money(registration, payload.club.currency)} registration)`
+    : `${money(charge, payload.club.currency)} ${feePeriodPhrase(selectedPeriod)}`;
   const missingConsent = [
     !form.consentPhoto && "photos",
     !form.consentParticipation && "participation",
@@ -180,7 +190,8 @@ export default function ApplyPage() {
           <form className="mt-5 flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void pay(); }}>
             <Section title="About your child" lede="The name and school details the club will use.">
               <Field label="Child's full name"><Input value={form.name} onChange={(event) => set("name", event.target.value)} required autoComplete="name" /></Field>
-              <Field label="Child's date of birth"><Input type="date" value={form.dateOfBirth} onChange={(event) => set("dateOfBirth", event.target.value)} /></Field>
+              <Field label="Child's date of birth"><Input type="date" value={form.dateOfBirth} onChange={(event) => set("dateOfBirth", event.target.value)} required /></Field>
+              <p className="text-xs text-muted-foreground">Members must be between 10 and 17 years old.</p>
               <Field label="School"><Input value={form.school} onChange={(event) => set("school", event.target.value)} /></Field>
               <Field label="Grade"><Input value={form.grade} onChange={(event) => set("grade", event.target.value)} placeholder="4" /></Field>
               <Field label="Gender"><Input value={form.gender} onChange={(event) => set("gender", event.target.value)} /></Field>
@@ -233,12 +244,11 @@ export default function ApplyPage() {
             <div className="overflow-hidden rounded-2xl border bg-card p-5 shadow-sm">
               <div className="mb-3 h-1.5 w-12 rounded-full bg-red-600" />
               <p className="text-sm text-muted-foreground">Membership fee</p>
-              {offersQuarterly && (
+              {periods.length > 1 && (
                 <div className="mt-3">
                   <Field label="Tenure">
-                    <Select value={selectedPeriod} onChange={(event) => setFeePeriod(event.target.value === "QUARTERLY" ? "QUARTERLY" : "ANNUAL")}>
-                      <option value="ANNUAL">Annual</option>
-                      <option value="QUARTERLY">Quarterly</option>
+                    <Select value={selectedPeriod} onChange={(event) => setFeePeriod(event.target.value as FeePeriod)}>
+                      {periods.map((period) => <option key={period} value={period}>{feePeriodLabel(period)}</option>)}
                     </Select>
                   </Field>
                 </div>
@@ -260,6 +270,11 @@ export default function ApplyPage() {
       </div>
     </main>
   );
+}
+
+function joiningFee(payload: Payload) {
+  if (payload.application.kind === "REINSTATE") return 0;
+  return typeof payload.club.registrationFeeAmount === "number" ? payload.club.registrationFeeAmount : 0;
 }
 
 function Section({ title, lede, children }: { title: string; lede: string; children: ReactNode }) {

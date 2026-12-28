@@ -115,7 +115,7 @@ export default function CurriculumPage() {
   }
 
   function addProject(levelId: string) {
-    const project: CurriculumProject = { id: newId(), title: "", description: "", evaluationCriteria: "", materials: [] };
+    const project: CurriculumProject = { id: newId(), title: "", description: "", evaluationCriteria: "", deadlineDays: 30, materials: [] };
     setSelectedId(levelId);
     setLevels((current) => current.map((item) => (item.id === levelId ? { ...item, projects: [...item.projects, project] } : item)));
   }
@@ -461,6 +461,9 @@ function ProjectCard({ project, index, open, onToggle, issues, onChange, onMater
           </Field>
           <Field label="Evaluation criteria">
             <Textarea value={project.evaluationCriteria || ""} placeholder="What the evaluator looks for" onChange={(event) => onChange({ evaluationCriteria: event.target.value })} />
+          </Field>
+          <Field label="Deadline (days after the member starts)">
+            <Input type="number" min={1} max={365} value={project.deadlineDays ?? ""} placeholder="Leave empty for no deadline" onChange={(event) => onChange({ deadlineDays: event.target.value ? Number(event.target.value) : null })} />
           </Field>
           <div>
             <div className="flex items-center justify-between gap-2">

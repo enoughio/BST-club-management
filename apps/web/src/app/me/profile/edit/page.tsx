@@ -6,6 +6,7 @@ import { Field, PageIntro } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { ApiError, api } from "@/lib/api";
+import { memberAgeError } from "@/lib/child";
 import { useSession } from "@/lib/session";
 
 export default function EditProfilePage() {
@@ -17,6 +18,13 @@ export default function EditProfilePage() {
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    if (user && user.role !== "SUPER_ADMIN") {
+      const ageError = memberAgeError(String(form.get("dateOfBirth") || ""));
+      if (ageError) {
+        toast.error(ageError);
+        return;
+      }
+    }
     setPending(true);
     try {
       await api("/me/profile", {

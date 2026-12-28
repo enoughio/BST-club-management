@@ -63,6 +63,7 @@ async function main() {
           number: index + 1,
           title,
           description: `${title} is part of ${level.name}. Download the guide, deliver it as a prepared speech, and ask your speech evaluator to approve it after the meeting.`,
+          deadlineDays: 30,
         },
       });
       projectIds.set(`${level.number}.${index + 1}`, project.id);
@@ -103,7 +104,9 @@ async function main() {
         charterDate: new Date("2024-01-15T00:00:00.000Z"),
         status: "ACTIVE",
         membershipFeeAmount: 150000,
+        halfYearFeeAmount: 85000,
         quarterlyFeeAmount: 40000,
+        registrationFeeAmount: 25000,
         currency: "INR",
         electionIntervalMonths: 6,
         nextElectionAt: daysFromNow(120),
@@ -120,6 +123,8 @@ async function main() {
         charterDate: new Date("2023-06-01T00:00:00.000Z"),
         status: "ACTIVE",
         membershipFeeAmount: 120000,
+        halfYearFeeAmount: 70000,
+        registrationFeeAmount: 20000,
         currency: "INR",
         electionIntervalMonths: 12,
         nextElectionAt: daysFromNow(200),
@@ -136,7 +141,9 @@ async function main() {
         charterDate: new Date("2025-11-01T00:00:00.000Z"),
         status: "PROVISIONAL",
         membershipFeeAmount: 180000,
+        halfYearFeeAmount: 100000,
         quarterlyFeeAmount: 50000,
+        registrationFeeAmount: 30000,
         currency: "INR",
         electionIntervalMonths: 6,
         nextElectionAt: daysFromNow(160),
@@ -153,6 +160,9 @@ async function main() {
         charterDate: new Date("2022-09-12T00:00:00.000Z"),
         status: "ACTIVE",
         membershipFeeAmount: 200000,
+        halfYearFeeAmount: 110000,
+        quarterlyFeeAmount: 60000,
+        registrationFeeAmount: 25000,
         currency: "INR",
         electionIntervalMonths: 12,
         nextElectionAt: daysFromNow(240),
@@ -169,6 +179,8 @@ async function main() {
         charterDate: new Date("2021-04-20T00:00:00.000Z"),
         status: "INACTIVE",
         membershipFeeAmount: 100000,
+        halfYearFeeAmount: 55000,
+        registrationFeeAmount: 15000,
         currency: "INR",
         electionIntervalMonths: 6,
         nextElectionAt: daysFromNow(300),
@@ -269,7 +281,7 @@ async function main() {
     secondGuardianEmail: "suresh.iyer@example.com",
   });
   const sara = await user("sara.qureshi@clubportal.local", "Sara Qureshi", "Mumbai", "USER", {
-    dateOfBirth: "2017-01-22",
+    dateOfBirth: "2014-01-22",
     school: "Campion School",
     grade: "3",
     gradeAtJoin: "1",
@@ -306,7 +318,7 @@ async function main() {
     secondGuardianEmail: "prakash.das@example.com",
   });
   const tara = await user("tara.bose@clubportal.local", "Tara Bose", "Mumbai", "USER", {
-    dateOfBirth: "2018-11-20",
+    dateOfBirth: "2015-11-20",
     school: "Gokuldham High School",
     grade: "2",
     gradeAtJoin: "1",

@@ -9,7 +9,8 @@ import { Card } from "@/components/ui/card";
 import { Input, Select, Textarea } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError, api } from "@/lib/api";
-import { feePeriodPhrase, money, titleCase, when } from "@/lib/format";
+import { memberAgeError } from "@/lib/child";
+import { feePeriodLabel, feePeriodPhrase, money, offeredFeePeriods, tenureFeeMinor, titleCase, when } from "@/lib/format";
 import type { Club, FeePeriod } from "@/lib/types";
 
 type CreatedMember = {
@@ -42,12 +43,9 @@ type Summary = {
 
 function feeAmount(club: Club | undefined, period: FeePeriod) {
   if (!club || typeof club.membershipFeeAmount !== "number") return "";
-  const minor = period === "QUARTERLY" && typeof club.quarterlyFeeAmount === "number" ? club.quarterlyFeeAmount : club.membershipFeeAmount;
-  return String(minor / 100);
-}
-
-function offersQuarterly(club: Club | undefined) {
-  return typeof club?.quarterlyFeeAmount === "number";
+  const tenure = tenureFeeMinor(club, period);
+  const registration = typeof club.registrationFeeAmount === "number" ? club.registrationFeeAmount : 0;
+  return String((tenure + registration) / 100);
 }
 
 export default function NewMemberPage() {
@@ -71,14 +69,14 @@ export default function NewMemberPage() {
   }, []);
 
   const club = clubs.find((item) => item.id === clubId);
-  const quarterly = offersQuarterly(club);
+  const periods = club ? offeredFeePeriods(club) : (["ANNUAL"] as FeePeriod[]);
 
   useEffect(() => {
-    if (feePeriod === "QUARTERLY" && !offersQuarterly(club)) {
+    if (!periods.includes(feePeriod)) {
       setFeePeriod("ANNUAL");
       return;
     }
-    setAmount(feeAmount(club, feePeriod === "QUARTERLY" && offersQuarterly(club) ? "QUARTERLY" : "ANNUAL"));
+    setAmount(feeAmount(club, feePeriod));
   }, [club, feePeriod]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -86,7 +84,12 @@ export default function NewMemberPage() {
     if (pending) return;
     const formEl = event.currentTarget;
     const form = new FormData(formEl);
-    const period: FeePeriod = feePeriod === "QUARTERLY" && quarterly ? "QUARTERLY" : "ANNUAL";
+    const period: FeePeriod = periods.includes(feePeriod) ? feePeriod : "ANNUAL";
+    const ageError = memberAgeError(String(form.get("dateOfBirth") || ""));
+    if (ageError) {
+      toast.error(ageError);
+      return;
+    }
     setPending(true);
     let saved = false;
     try {
@@ -182,8 +185,8 @@ export default function NewMemberPage() {
           <dl className="mt-3 flex flex-col gap-2 text-sm">
             <Row label="Email" value={summary.email} />
             <Row label="Club" value={summary.clubName} />
-            <Row label="Tenure" value={`${titleCase(summary.feePeriod)} · ${feePeriodPhrase(summary.feePeriod)}`} />
-            <Row label="Amount" value={typeof summary.amount === "number" ? `${money(summary.amount, summary.currency)} ${feePeriodPhrase(summary.feePeriod)}` : "—"} />
+            <Row label="Tenure" value={`${feePeriodLabel(summary.feePeriod)} · ${feePeriodPhrase(summary.feePeriod)}`} />
+            <Row label="Amount" value={typeof summary.amount === "number" ? `${money(summary.amount, summary.currency)}` : "—"} />
             <Row label="Payment date" value={when(summary.paymentDate)} />
             <Row label="Reference" value={summary.reference || "—"} />
             <Row label="Period ends" value={when(summary.periodEndsAt)} />
@@ -207,7 +210,8 @@ export default function NewMemberPage() {
       <section className="flex flex-col gap-3 rounded-xl border bg-card p-4">
         <h2 className="font-serif text-2xl">Child</h2>
         <Field label="Full name"><Input name="name" required /></Field>
-        <Field label="Date of birth"><Input name="dateOfBirth" type="date" /></Field>
+        <Field label="Date of birth"><Input name="dateOfBirth" type="date" required /></Field>
+        <p className="text-xs text-muted-foreground">Members must be between 10 and 17 years old.</p>
         <Field label="Gender"><Input name="gender" /></Field>
         <Field label="School"><Input name="school" /></Field>
         <Field label="Grade"><Input name="grade" placeholder="4" /></Field>
@@ -242,12 +246,11 @@ export default function NewMemberPage() {
           </Select>
         </Field>
         <Field label="Tenure">
-          <Select value={feePeriod} onChange={(event) => setFeePeriod(event.target.value === "QUARTERLY" ? "QUARTERLY" : "ANNUAL")}>
-            <option value="ANNUAL">Annual</option>
-            {quarterly && <option value="QUARTERLY">Quarterly</option>}
+          <Select value={periods.includes(feePeriod) ? feePeriod : "ANNUAL"} onChange={(event) => setFeePeriod(event.target.value as FeePeriod)}>
+            {periods.map((period) => <option key={period} value={period}>{feePeriodLabel(period)}</option>)}
           </Select>
         </Field>
-        <Field label={`Amount received (rupees, ${feePeriodPhrase(feePeriod)})`}>
+        <Field label={`Amount received (rupees, tenure${club?.registrationFeeAmount ? " + registration" : ""})`}>
           <Input name="paymentAmount" required inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} />
         </Field>
         <Field label="Payment date"><Input name="paymentDate" type="date" required /></Field>

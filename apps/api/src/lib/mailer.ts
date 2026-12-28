@@ -38,8 +38,14 @@ export async function sendMail(to: string, subject: string, text: string, html: 
     console.info(`[mail] skipped (Gmail not configured) to=${to} subject=${subject}\n${text}`);
     return false;
   }
-  await transport().sendMail({ from: fromAddress(), to, subject, text, html });
-  return true;
+  try {
+    const info = await transport().sendMail({ from: fromAddress(), to, subject, text, html });
+    console.info(`[mail] sent to=${to} subject=${subject} id=${info.messageId || "unknown"}`);
+    return true;
+  } catch (error) {
+    console.error(`[mail] failed to=${to} subject=${subject}`, error);
+    throw error;
+  }
 }
 
 function escapeHtml(value: string) {
@@ -164,7 +170,7 @@ export async function sendSetPassword(to: string, name: string, url: string) {
 
 export async function sendPasswordReset(to: string, url: string) {
   const text = `Reset your club portal password: ${url}. This link expires in one hour.`;
-  await sendMail(
+  return sendMail(
     to,
     "Reset your password",
     text,
@@ -389,6 +395,32 @@ export async function sendMemberJoinedFromNotice(input: {
       title: "A member has joined",
       bodyHtml: `<p style="margin:0;">Hello ${escapeHtml(input.adminName)},</p>
         <p style="margin:12px 0 0;">${escapeHtml(input.memberName)} (${escapeHtml(input.memberEmail)}) has joined ${escapeHtml(input.toClubName)} from ${escapeHtml(input.fromClubName)}.</p>`,
+    }),
+  );
+}
+
+export async function sendLevelComplete(input: {
+  to: string;
+  memberName: string;
+  levelNumber: number;
+  levelName: string;
+  nextLevelName: string | null;
+  url: string;
+}) {
+  const nextLine = input.nextLevelName
+    ? `${input.nextLevelName} is now open.`
+    : "Every level on the path is complete.";
+  const text = `Hello, ${input.memberName} finished Level ${input.levelNumber}: ${input.levelName}. ${nextLine} ${input.url}`;
+  return sendMail(
+    input.to,
+    `Level ${input.levelNumber} complete — ${input.levelName}`,
+    text,
+    renderEmail({
+      orgName: PORTAL_NAME,
+      title: `Level ${input.levelNumber} complete`,
+      bodyHtml: `<p style="margin:0 0 12px;">${escapeHtml(input.memberName)} finished Level ${input.levelNumber}: ${escapeHtml(input.levelName)}.</p>
+        <p style="margin:0;">${escapeHtml(nextLine)}</p>`,
+      button: { label: "Open projects", url: input.url },
     }),
   );
 }

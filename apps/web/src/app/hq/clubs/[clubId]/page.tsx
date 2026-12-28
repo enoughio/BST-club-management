@@ -23,9 +23,10 @@ type RosterRow = { membershipId: string; status: string; joinedAt: string; user:
 type Note = { id: string; body: string; flag: string | null; createdAt: string; author: { id: string; name: string } | null };
 type Tab = "members" | "meetings" | "notes" | "settings";
 type Pending =
-  | { kind: "billing"; fee: number; quarterly: number | null; interval: number }
+  | { kind: "billing"; fee: number; halfYear: number | null; quarterly: number | null; registration: number | null; interval: number }
   | { kind: "status"; status: string }
   | { kind: "admin"; userId: string; name: string }
+  | { kind: "unadmin"; userId: string; name: string }
   | { kind: "reset" }
   | { kind: "delete" }
   | null;
@@ -55,7 +56,7 @@ function isProfileDirty(draft: ProfileDraft, club: Club) {
   return (Object.keys(saved) as (keyof ProfileDraft)[]).some((key) => draft[key] !== saved[key]);
 }
 
-function quarterlyMinor(value: string) {
+function optionalMinor(value: string) {
   const trimmed = value.trim();
   if (!trimmed) return null;
   const amount = Number(trimmed);
@@ -63,12 +64,26 @@ function quarterlyMinor(value: string) {
   return Math.round(amount * 100);
 }
 
-function isFeeDirty(fee: string, quarterly: string, interval: string, club: Club) {
+function isFeeDirty(fee: string, halfYear: string, quarterly: string, registration: string, interval: string, club: Club) {
   const amountMinor = Math.round(Number(fee) * 100);
   const months = Number(interval);
-  const nextQuarterly = quarterlyMinor(quarterly);
-  if (!Number.isFinite(amountMinor) || !Number.isFinite(months) || nextQuarterly === undefined) return false;
-  return amountMinor !== club.membershipFeeAmount || months !== club.electionIntervalMonths || nextQuarterly !== (club.quarterlyFeeAmount ?? null);
+  const nextHalf = optionalMinor(halfYear);
+  const nextQuarterly = optionalMinor(quarterly);
+  const nextRegistration = optionalMinor(registration);
+  if (!Number.isFinite(amountMinor) || !Number.isFinite(months) || nextHalf === undefined || nextQuarterly === undefined || nextRegistration === undefined) return false;
+  return amountMinor !== club.membershipFeeAmount
+    || months !== club.electionIntervalMonths
+    || nextHalf !== (club.halfYearFeeAmount ?? null)
+    || nextQuarterly !== (club.quarterlyFeeAmount ?? null)
+    || nextRegistration !== (club.registrationFeeAmount ?? null);
+}
+
+function clubAdmins(club: Club) {
+  return club.currentAdmins?.length ? club.currentAdmins : club.currentAdmin ? [club.currentAdmin] : [];
+}
+
+function isClubAdmin(club: Club, userId: string) {
+  return clubAdmins(club).some((admin) => admin.id === userId);
 }
 
 export default function HqClubPage() {
@@ -85,7 +100,9 @@ export default function HqClubPage() {
   const [pending, setPending] = useState<Pending>(null);
   const [busy, setBusy] = useState(false);
   const [fee, setFee] = useState("");
+  const [halfYear, setHalfYear] = useState("");
   const [quarterly, setQuarterly] = useState("");
+  const [registration, setRegistration] = useState("");
   const [interval, setInterval] = useState("");
   const [profile, setProfile] = useState<ProfileDraft>(emptyProfile);
   const [status, setStatus] = useState("");
@@ -100,10 +117,12 @@ export default function HqClubPage() {
       setClub(data.club);
       setProfile(profileFromClub(data.club));
       setFee(String(data.club.membershipFeeAmount / 100));
+      setHalfYear(data.club.halfYearFeeAmount == null ? "" : String(data.club.halfYearFeeAmount / 100));
       setQuarterly(data.club.quarterlyFeeAmount == null ? "" : String(data.club.quarterlyFeeAmount / 100));
+      setRegistration(data.club.registrationFeeAmount == null ? "" : String(data.club.registrationFeeAmount / 100));
       setInterval(String(data.club.electionIntervalMonths));
       setStatus(data.club.status);
-      setAdminId(data.club.currentAdmin?.id || "");
+      setAdminId("");
     }).catch(() => undefined);
     api<Health>(`/reports/clubs/${clubId}/health`).then(setHealth).catch(() => undefined);
     api<{ officers: Officer[] }>(`/clubs/${clubId}/officers?scope=current`).then((data) => setOfficers(data.officers)).catch(() => undefined);
@@ -130,15 +149,18 @@ export default function HqClubPage() {
     setBusy(true);
     try {
       if (pending.kind === "billing") {
-        await api(`/clubs/${clubId}/billing`, { method: "PATCH", body: JSON.stringify({ membershipFeeAmount: pending.fee, quarterlyFeeAmount: pending.quarterly, electionIntervalMonths: pending.interval }) });
+        await api(`/clubs/${clubId}/billing`, { method: "PATCH", body: JSON.stringify({ membershipFeeAmount: pending.fee, halfYearFeeAmount: pending.halfYear, quarterlyFeeAmount: pending.quarterly, registrationFeeAmount: pending.registration, electionIntervalMonths: pending.interval }) });
         toast.success("Fee and election cycle saved");
-        setClub((current) => current ? { ...current, membershipFeeAmount: pending.fee, quarterlyFeeAmount: pending.quarterly, electionIntervalMonths: pending.interval } : current);
+        setClub((current) => current ? { ...current, membershipFeeAmount: pending.fee, halfYearFeeAmount: pending.halfYear, quarterlyFeeAmount: pending.quarterly, registrationFeeAmount: pending.registration, electionIntervalMonths: pending.interval } : current);
       } else if (pending.kind === "status") {
         await api(`/clubs/${clubId}`, { method: "PATCH", body: JSON.stringify({ status: pending.status }) });
         toast.success(pending.status === "INACTIVE" ? "Club paused" : club.status === "INACTIVE" && pending.status === "ACTIVE" ? "Club reactivated" : "Club status updated");
       } else if (pending.kind === "admin") {
         await api(`/clubs/${clubId}/admin`, { method: "POST", body: JSON.stringify({ userId: pending.userId }) });
-        toast.success(`${pending.name} is now the Club Admin`);
+        toast.success(`${pending.name} is now a Club Admin`);
+      } else if (pending.kind === "unadmin") {
+        await api(`/clubs/${clubId}/admins/${pending.userId}`, { method: "DELETE" });
+        toast.success(`${pending.name} is no longer a Club Admin`);
       } else if (pending.kind === "reset") {
         const result = await api<{ sent: boolean; email: string }>(`/clubs/${clubId}/admin/reset-password`, { method: "POST", body: "{}" });
         toast.success(result.sent ? `Reset link emailed to ${result.email}` : `Reset link created for ${result.email} (email not configured)`);
@@ -158,13 +180,16 @@ export default function HqClubPage() {
   }
 
   const profileChanged = isProfileDirty(profile, club);
-  const feeChanged = isFeeDirty(fee, quarterly, interval, club);
-  const nextQuarterly = quarterlyMinor(quarterly);
-  const feeReady = feeChanged && Number(fee) > 0 && Number(interval) >= 1 && nextQuarterly !== undefined && (nextQuarterly === null || nextQuarterly > 0);
+  const feeChanged = isFeeDirty(fee, halfYear, quarterly, registration, interval, club);
+  const nextHalf = optionalMinor(halfYear);
+  const nextQuarterly = optionalMinor(quarterly);
+  const nextRegistration = optionalMinor(registration);
+  const feeReady = feeChanged && Number(fee) > 0 && Number(interval) >= 1 && nextHalf !== undefined && nextQuarterly !== undefined && nextRegistration !== undefined && (nextHalf === null || nextHalf > 0) && (nextQuarterly === null || nextQuarterly > 0) && (nextRegistration === null || nextRegistration >= 0);
+  const admins = clubAdmins(club);
 
   function requestFeeSave() {
-    if (!feeReady || nextQuarterly === undefined) return;
-    setPending({ kind: "billing", fee: Math.round(Number(fee) * 100), quarterly: nextQuarterly, interval: Number(interval) });
+    if (!feeReady || nextHalf === undefined || nextQuarterly === undefined || nextRegistration === undefined) return;
+    setPending({ kind: "billing", fee: Math.round(Number(fee) * 100), halfYear: nextHalf, quarterly: nextQuarterly, registration: nextRegistration, interval: Number(interval) });
   }
 
   async function saveProfile(event: React.FormEvent<HTMLFormElement>) {
@@ -214,14 +239,14 @@ export default function HqClubPage() {
         {club.status === "INACTIVE"
           ? <Button size="sm" variant="outline" onClick={() => setPending({ kind: "status", status: "ACTIVE" })}>Reactivate</Button>
           : <Button size="sm" variant="destructive" onClick={() => setPending({ kind: "status", status: "INACTIVE" })}>Suspend</Button>}
-        <Button size="sm" variant="outline" disabled={!club.currentAdmin} onClick={() => setPending({ kind: "reset" })}>Reset admin password</Button>
+        <Button size="sm" variant="outline" disabled={!admins.length} onClick={() => setPending({ kind: "reset" })}>Reset admin password</Button>
         <Button size="sm" variant="outline" asChild><a href={fileUrl(`/api/v1/clubs/${clubId}/members/export`)}>Export CSV</a></Button>
         <Button size="sm" variant="destructive" onClick={() => setPending({ kind: "delete" })}>Delete club</Button>
         {tab === "settings" && (
           <>
             <Button size="sm" type="submit" form="club-profile" disabled={!profileChanged}>Save profile</Button>
             <Button size="sm" type="button" variant="outline" disabled={!feeReady} onClick={requestFeeSave}>Save fee</Button>
-            <Button size="sm" type="button" variant="outline" disabled={!adminId || adminId === club.currentAdmin?.id} onClick={() => setPending({ kind: "admin", userId: adminId, name: activeMembers.find((row) => row.user.id === adminId)?.user.name || "This member" })}>Appoint admin</Button>
+            <Button size="sm" type="button" variant="outline" disabled={!adminId || isClubAdmin(club, adminId)} onClick={() => setPending({ kind: "admin", userId: adminId, name: activeMembers.find((row) => row.user.id === adminId)?.user.name || "This member" })}>Appoint admin</Button>
           </>
         )}
       </div>
@@ -237,8 +262,14 @@ export default function HqClubPage() {
         <Card className="p-4" title="Set by headquarters. The club cannot change this from its side.">
           <p className="flex items-center gap-1 text-sm text-muted-foreground">Club fee <Info className="h-3.5 w-3.5" /></p>
           <p className="font-serif text-3xl">{money(club.membershipFeeAmount, club.currency)}</p>
-          <p className="text-sm">per year</p>
-          <p className="text-xs text-muted-foreground">{club.quarterlyFeeAmount == null ? "Annual membership only." : `${money(club.quarterlyFeeAmount, club.currency)} per quarter.`} Charged on every new or reinstated membership.</p>
+          <p className="text-sm">for 1 year</p>
+          <p className="text-xs text-muted-foreground">
+            {club.halfYearFeeAmount == null ? "No 6-month tenure." : `${money(club.halfYearFeeAmount, club.currency)} for 6 months.`}
+            {" "}
+            {club.quarterlyFeeAmount == null ? "No 3-month tenure." : `${money(club.quarterlyFeeAmount, club.currency)} for 3 months.`}
+            {" "}
+            {club.registrationFeeAmount ? `${money(club.registrationFeeAmount, club.currency)} registration on a new membership.` : "No registration fee."}
+          </p>
         </Card>
         <Card className="p-4" title="Set by headquarters. The club cannot change this from its side.">
           <p className="flex items-center gap-1 text-sm text-muted-foreground">Next election <Info className="h-3.5 w-3.5" /></p>
@@ -273,13 +304,23 @@ export default function HqClubPage() {
               </div>
             );
           })}
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed p-3">
-            <div className="min-w-0">
-              <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Club Admin (portal)</p>
-              <p className="truncate text-sm font-medium">{club.currentAdmin?.name || <span className="text-yellow-800">Not appointed</span>}</p>
-              {club.currentAdmin && <button type="button" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => { void navigator.clipboard.writeText(club.currentAdmin!.email); toast.success("Email copied"); }}><Copy className="h-3 w-3" /> Copy email</button>}
+          <div className="rounded-lg border border-dashed p-3 sm:col-span-2 xl:col-span-4">
+            <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Club Admins (portal)</p>
+            {admins.length === 0 && <p className="mt-1 text-sm font-medium text-yellow-800">Not appointed</p>}
+            <div className="mt-2 flex flex-col gap-2">
+              {admins.map((admin) => (
+                <div key={admin.id} className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{admin.name}</p>
+                    <button type="button" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => { void navigator.clipboard.writeText(admin.email); toast.success("Email copied"); }}><Copy className="h-3 w-3" /> Copy email</button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Avatar name={admin.name} size="sm" />
+                    <Button size="sm" variant="outline" onClick={() => setPending({ kind: "unadmin", userId: admin.id, name: admin.name })}>Remove</Button>
+                  </div>
+                </div>
+              ))}
             </div>
-            <Avatar name={club.currentAdmin?.name} size="sm" />
           </div>
         </div>
       </Card>
@@ -298,8 +339,8 @@ export default function HqClubPage() {
               {pageRows.map((row) => (
                 <Card key={row.membershipId} className="p-4">
                   <Link href={`/hq/members/${row.user.id}`} className="font-medium hover:underline">{row.user.name}</Link>
-                  <MemberRoleBadges offices={row.offices} isClubAdmin={club.currentAdmin?.id === row.user.id} />
-                  {!row.offices.length && club.currentAdmin?.id !== row.user.id && <p className="mt-1 text-xs text-muted-foreground">Member</p>}
+                  <MemberRoleBadges offices={row.offices} isClubAdmin={isClubAdmin(club, row.user.id)} />
+                  {!row.offices.length && !isClubAdmin(club, row.user.id) && <p className="mt-1 text-xs text-muted-foreground">Member</p>}
                   <p className="truncate text-sm text-muted-foreground">{row.user.email}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                     <Badge className={memberTone[row.status] || ""}>{row.status === "EXPIRED" ? "Probationary" : row.status === "ACTIVE" ? "Active" : "Inactive"}</Badge>
@@ -321,8 +362,8 @@ export default function HqClubPage() {
                     <tr key={row.membershipId} className="border-t">
                       <td className="p-3"><Link href={`/hq/members/${row.user.id}`} className="font-medium hover:underline">{row.user.name}</Link><p className="max-w-[16rem] truncate text-xs text-muted-foreground">{row.user.email}</p></td>
                       <td className="p-3">
-                        <MemberRoleBadges offices={row.offices} isClubAdmin={club.currentAdmin?.id === row.user.id} className="flex flex-wrap gap-1" />
-                        {!row.offices.length && club.currentAdmin?.id !== row.user.id && <span className="text-muted-foreground">Member</span>}
+                        <MemberRoleBadges offices={row.offices} isClubAdmin={isClubAdmin(club, row.user.id)} className="flex flex-wrap gap-1" />
+                        {!row.offices.length && !isClubAdmin(club, row.user.id) && <span className="text-muted-foreground">Member</span>}
                       </td>
                       <td className="p-3"><Badge className={memberTone[row.status] || ""}>{row.status === "EXPIRED" ? "Probationary" : row.status === "ACTIVE" ? "Active" : "Inactive"}</Badge></td>
                       <td className="p-3">{row.lastAttendanceAt ? when(row.lastAttendanceAt) : <span className="text-muted-foreground">Never</span>}</td>
@@ -404,8 +445,10 @@ export default function HqClubPage() {
               <h3 className="font-serif text-xl">Fee and election cycle</h3>
               <p className="text-xs text-muted-foreground">Affects billing and governance. Every change is confirmed and written to the audit log.</p>
               <div className="mt-3 flex flex-col gap-3">
-                <Field label="Annual fee (rupees, per year)"><Input value={fee} inputMode="decimal" onChange={(event) => setFee(event.target.value)} required /></Field>
-                <Field label="Quarterly fee (rupees, per quarter)"><Input value={quarterly} inputMode="decimal" placeholder="Leave empty for annual only" onChange={(event) => setQuarterly(event.target.value)} /></Field>
+                <Field label="1 year fee (rupees)"><Input value={fee} inputMode="decimal" onChange={(event) => setFee(event.target.value)} required /></Field>
+                <Field label="6 month fee (rupees)"><Input value={halfYear} inputMode="decimal" placeholder="Leave empty to hide this tenure" onChange={(event) => setHalfYear(event.target.value)} /></Field>
+                <Field label="3 month fee (rupees)"><Input value={quarterly} inputMode="decimal" placeholder="Leave empty to hide this tenure" onChange={(event) => setQuarterly(event.target.value)} /></Field>
+                <Field label="Registration fee (rupees, new members only)"><Input value={registration} inputMode="decimal" placeholder="Leave empty for no registration fee" onChange={(event) => setRegistration(event.target.value)} /></Field>
                 <Field label="Election interval (months)"><Input value={interval} inputMode="numeric" onChange={(event) => setInterval(event.target.value)} /></Field>
                 <Button type="button" disabled={!feeReady} onClick={requestFeeSave}>Review change</Button>
               </div>
@@ -425,16 +468,16 @@ export default function HqClubPage() {
               </div>
             </Card>
             <Card className="p-4">
-              <h3 className="font-serif text-xl">Club Admin</h3>
-              <p className="text-xs text-muted-foreground">One admin per club. Appointing someone new ends the current appointment.</p>
+              <h3 className="font-serif text-xl">Club Admins</h3>
+              <p className="text-xs text-muted-foreground">A club can have more than one admin. Committee members can also be Club Admins, and they can switch between both dashboards.</p>
               <div className="mt-3 flex flex-col gap-3">
                 <Field label="Active member">
                   <Select value={adminId} onChange={(event) => setAdminId(event.target.value)}>
                     <option value="">Choose an active member</option>
-                    {activeMembers.map((row) => <option key={row.user.id} value={row.user.id}>{row.user.name}{row.offices.length ? ` · ${row.offices.map((title) => titleCase(title)).join(", ")}` : ""}</option>)}
+                    {activeMembers.filter((row) => !isClubAdmin(club, row.user.id)).map((row) => <option key={row.user.id} value={row.user.id}>{row.user.name}{row.offices.length ? ` · ${row.offices.map((title) => titleCase(title)).join(", ")}` : ""}</option>)}
                   </Select>
                 </Field>
-                <Button type="button" disabled={!adminId || adminId === club.currentAdmin?.id} onClick={() => setPending({ kind: "admin", userId: adminId, name: activeMembers.find((row) => row.user.id === adminId)?.user.name || "This member" })}>Review change</Button>
+                <Button type="button" disabled={!adminId || isClubAdmin(club, adminId)} onClick={() => setPending({ kind: "admin", userId: adminId, name: activeMembers.find((row) => row.user.id === adminId)?.user.name || "This member" })}>Review change</Button>
               </div>
             </Card>
             <form id="club-profile" className="flex flex-col gap-3 rounded-xl border bg-card p-4" onSubmit={saveProfile}>
@@ -472,15 +515,14 @@ export default function HqClubPage() {
 function describePending(pending: Pending, club: Club) {
   if (!pending) return { title: "", description: "", confirm: "" };
   if (pending.kind === "billing") {
-    const fromQuarterly = club.quarterlyFeeAmount == null ? "annual only" : `${money(club.quarterlyFeeAmount, club.currency)} per quarter`;
-    const toQuarterly = pending.quarterly == null ? "annual only" : `${money(pending.quarterly, club.currency)} per quarter`;
-    return { title: "Change fee and election cycle?", description: `Annual fee ${money(club.membershipFeeAmount, club.currency)} per year → ${money(pending.fee, club.currency)} per year; quarterly ${fromQuarterly} → ${toQuarterly}; election every ${club.electionIntervalMonths} → ${pending.interval} months. The next election date is recalculated. Recorded in the audit log.`, confirm: "Save" };
+    return { title: "Change fee and election cycle?", description: `1 year ${money(pending.fee, club.currency)}; 6 months ${pending.halfYear == null ? "not offered" : money(pending.halfYear, club.currency)}; 3 months ${pending.quarterly == null ? "not offered" : money(pending.quarterly, club.currency)}; registration ${pending.registration ? money(pending.registration, club.currency) : "none"}; election every ${pending.interval} months. Recorded in the audit log.`, confirm: "Save" };
   }
   if (pending.kind === "status" && pending.status === "INACTIVE") return { title: `Suspend ${club.name}?`, description: "The club is marked Inactive and shown as paused. Members keep their accounts; nobody is emailed. This change is recorded in the audit log.", confirm: "Suspend" };
   if (pending.kind === "status" && pending.status === "ACTIVE" && club.status === "INACTIVE") return { title: `Reactivate ${club.name}?`, description: "The club returns to Active status. This change is recorded in the audit log.", confirm: "Reactivate" };
   if (pending.kind === "status") return { title: `Mark ${club.name} as ${titleCase(pending.status)}?`, description: "Recorded in the audit log.", confirm: "Change status" };
-  if (pending.kind === "admin") return { title: `Appoint ${pending.name} as Club Admin?`, description: `${club.currentAdmin ? `${club.currentAdmin.name}'s appointment ends immediately. ` : ""}${pending.name} gets the club dashboard. Recorded in the audit log.`, confirm: "Appoint" };
-  if (pending.kind === "reset") return { title: `Reset the Club Admin password for ${club.name}?`, description: `${club.currentAdmin?.name || "The admin"} receives a one-hour reset link at ${club.currentAdmin?.email || "their email"}. Their current password keeps working until they use it.`, confirm: "Send reset link" };
+  if (pending.kind === "admin") return { title: `Appoint ${pending.name} as Club Admin?`, description: `${pending.name} gets the club dashboard. Existing admins keep their access. A committee seat can stay in place. Recorded in the audit log.`, confirm: "Appoint" };
+  if (pending.kind === "unadmin") return { title: `Remove ${pending.name} as Club Admin?`, description: `${pending.name} loses the club dashboard. Their membership and committee seat stay in place. Recorded in the audit log.`, confirm: "Remove" };
+  if (pending.kind === "reset") return { title: `Reset Club Admin passwords for ${club.name}?`, description: `Each current Club Admin receives a one-hour reset link. Current passwords keep working until they use it.`, confirm: "Send reset links" };
   return { title: `Delete ${club.name}?`, description: "This cannot be undone. Memberships, meetings, dues, and announcements for this club are removed. Recorded in the audit log.", confirm: "Delete club" };
 }
 

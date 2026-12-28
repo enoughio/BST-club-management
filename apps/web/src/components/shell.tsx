@@ -1,6 +1,7 @@
 "use client";
 
 import { Bell, Menu } from "lucide-react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useDashboardBus } from "@/components/dashboard-bus";
@@ -108,6 +109,7 @@ export function AppFrame({
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <RoleSwitch />
             {onAlerts && (
               <Button
                 variant={alertsOpen ? "default" : "outline"}
@@ -155,6 +157,29 @@ export function AppFrame({
           ))}
         </div>
       </Sheet>
+    </div>
+  );
+}
+
+function RoleSwitch() {
+  const pathname = usePathname();
+  const { user } = useSession();
+  if (!user || user.role === "SUPER_ADMIN") return null;
+  const adminClub = user.adminClubs[0];
+  const officerClub = user.offices[0];
+  const links = [
+    { href: "/me", label: "Member", show: true, active: pathname.startsWith("/me") && !pathname.startsWith("/me/officer") },
+    officerClub ? { href: `/club/${officerClub.clubId}/officer`, label: "Committee", show: true, active: pathname.includes("/officer") } : null,
+    adminClub ? { href: `/club/${adminClub.clubId}`, label: "Club Admin", show: true, active: pathname.startsWith(`/club/${adminClub.clubId}`) && !pathname.includes("/officer") } : null,
+  ].filter((item): item is { href: string; label: string; show: boolean; active: boolean } => Boolean(item));
+  if (links.length < 2) return null;
+  return (
+    <div className="hidden items-center gap-1 rounded-md border bg-card p-0.5 sm:flex">
+      {links.map((link) => (
+        <Link key={link.href} href={link.href} className={`rounded px-2 py-1 text-xs ${link.active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+          {link.label}
+        </Link>
+      ))}
     </div>
   );
 }

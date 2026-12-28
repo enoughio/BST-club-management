@@ -19,6 +19,9 @@ type ProgressRow = {
   score: number | null;
   feedback?: string | null;
   approvedAt?: string | null;
+  dueAt?: string | null;
+  droppedAt?: string | null;
+  selectedAt?: string | null;
 };
 
 type TimelineLevel = CurriculumLevel & { number?: number };
@@ -36,7 +39,10 @@ export function MemberCurriculum({
   simulated = false,
   showLocks = true,
   onSelect,
+  onDrop,
+  onRestart,
   certificates = [],
+  completions = [],
   memberName,
   resourcesHref,
 }: {
@@ -45,7 +51,10 @@ export function MemberCurriculum({
   simulated?: boolean;
   showLocks?: boolean;
   onSelect?: (projectId: string) => void;
+  onDrop?: (projectId: string) => void;
+  onRestart?: (projectId: string) => void;
   certificates?: CertificateView[];
+  completions?: { id: string; completedAt: string; level: { name: string; number: number } }[];
   memberName?: string;
   resourcesHref: (projectId: string) => string;
 }) {
@@ -55,7 +64,9 @@ export function MemberCurriculum({
 
   const progressById = useMemo(() => {
     const map = new Map<string, ProgressRow>();
-    if (!simulated) progress.forEach((row) => map.set(row.projectId, row));
+    if (!simulated) progress.forEach((row) => {
+      if (!row.droppedAt) map.set(row.projectId, row);
+    });
     return map;
   }, [progress, simulated]);
 
@@ -136,6 +147,11 @@ export function MemberCurriculum({
           </div>
           <p className="mt-3 text-sm">{motivation(percent, lastLevelName)}</p>
           <p className="mt-1 text-xs text-muted-foreground">{approvedCount} of {allProjects.length} projects approved</p>
+          {completions[0] && (
+            <p className="mt-3 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-900">
+              Level {completions[0].level.number}: {completions[0].level.name} is complete. A confirmation email was sent.
+            </p>
+          )}
         </Card>
       )}
 
@@ -171,7 +187,7 @@ export function MemberCurriculum({
               {requirement && !open && <p className="ml-14 mt-1 text-xs text-neutral-500">{requirement}</p>}
               {active && (
                 <div className="ml-14 mt-3">
-                  <ActiveProjectCard project={active} started={isStarted(active, view.index, view.level, progressById, simulated)} onSelect={onSelect} resourcesHref={resourcesHref(active.id)} />
+                  <ActiveProjectCard project={active} started={isStarted(active, view.index, view.level, progressById, simulated)} row={progressById.get(active.id)} dropped={progress.some((row) => row.projectId === active.id && row.droppedAt)} onSelect={onSelect} onDrop={onDrop} onRestart={onRestart} resourcesHref={resourcesHref(active.id)} />
                 </div>
               )}
               <div className={cn("ml-14 grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}>
@@ -190,7 +206,10 @@ export function MemberCurriculum({
                           project={project}
                           status={status}
                           row={row}
+                          dropped={progress.some((item) => item.projectId === project.id && item.droppedAt)}
                           onSelect={onSelect}
+                          onDrop={onDrop}
+                          onRestart={onRestart}
                           resourcesHref={resourcesHref(project.id)}
                         />
                       );
@@ -260,17 +279,20 @@ function LevelNode({ state, number }: { state: NodeState; number: number }) {
   );
 }
 
-function ActiveProjectCard({ project, started, onSelect, resourcesHref }: { project: CurriculumProject; started: boolean; onSelect?: (projectId: string) => void; resourcesHref: string }) {
+function ActiveProjectCard({ project, started, row, dropped, onSelect, onDrop, onRestart, resourcesHref }: { project: CurriculumProject; started: boolean; row?: ProgressRow; dropped?: boolean; onSelect?: (projectId: string) => void; onDrop?: (projectId: string) => void; onRestart?: (projectId: string) => void; resourcesHref: string }) {
   const description = project.description?.trim() || project.title || "Untitled project";
   return (
     <Card className="border-[hsl(221_83%_40%)] p-4 shadow-sm ring-1 ring-[hsl(221_83%_40%/0.25)]">
-      <p className="text-xs font-medium uppercase tracking-wide" style={{ color: MEMBER_BLUE }}>{started ? "In progress" : "Ready to start"}</p>
+      <p className="text-xs font-medium uppercase tracking-wide" style={{ color: MEMBER_BLUE }}>{dropped ? "Dropped" : started ? "In progress" : "Ready to start"}</p>
       <p className="mt-1 font-serif text-2xl leading-tight">{project.title || "Untitled project"}</p>
       <p className="mt-2 text-sm text-muted-foreground">{description}</p>
+      <DeadlineNote project={project} row={row} dropped={dropped} />
       <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-        {onSelect && (
+        {onSelect && !dropped && (
           <Button type="button" className="sm:min-w-40" onClick={() => onSelect(project.id)}>{started ? "Continue" : "Start Project"}</Button>
         )}
+        {dropped && onRestart && <Button type="button" onClick={() => onRestart(project.id)}>Restart project</Button>}
+        {started && !dropped && onDrop && <Button type="button" variant="outline" onClick={() => onDrop(project.id)}>Drop project</Button>}
         <Button variant="outline" asChild>
           <Link href={resourcesHref}>View Guide</Link>
         </Button>
@@ -279,31 +301,49 @@ function ActiveProjectCard({ project, started, onSelect, resourcesHref }: { proj
   );
 }
 
-function ProjectCard({ project, status, row, onSelect, resourcesHref }: {
+function ProjectCard({ project, status, row, dropped, onSelect, onDrop, onRestart, resourcesHref }: {
   project: CurriculumProject;
   status: "Approved" | "In Progress" | "Available";
   row?: ProgressRow;
+  dropped?: boolean;
   onSelect?: (projectId: string) => void;
+  onDrop?: (projectId: string) => void;
+  onRestart?: (projectId: string) => void;
   resourcesHref: string;
 }) {
   return (
     <Card className="p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <p className="font-serif">{project.title || "Untitled project"}</p>
-        <Badge className={status === "Approved" ? "bg-blue-700 text-white" : status === "In Progress" ? "bg-yellow-100 text-yellow-950" : "bg-card text-foreground"}>{status}{row?.approved && row.score != null ? ` · ${row.score}` : ""}</Badge>
+        <Badge className={status === "Approved" ? "bg-blue-700 text-white" : dropped ? "bg-muted text-muted-foreground" : status === "In Progress" ? "bg-yellow-100 text-yellow-950" : "bg-card text-foreground"}>{dropped ? "Dropped" : status}{row?.approved && row.score != null ? ` · ${row.score}` : ""}</Badge>
       </div>
       {project.description && <p className="mt-2 text-sm text-muted-foreground">{project.description}</p>}
       {project.evaluationCriteria && <p className="mt-2 text-sm"><span className="font-medium">Evaluation criteria. </span>{project.evaluationCriteria}</p>}
       {row?.feedback && <p className="mt-2 text-sm">{row.feedback}</p>}
       {row?.approved && <p className="mt-2 text-xs text-muted-foreground">{row.score != null ? `Score ${row.score}` : "Approved"}{row.approvedAt ? ` · ${when(row.approvedAt)}` : ""}</p>}
+      <DeadlineNote project={project} row={row} dropped={dropped} />
       <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-        {onSelect && status === "Available" && <Button type="button" variant="outline" onClick={() => onSelect(project.id)}>Start Project</Button>}
+        {onSelect && status === "Available" && !dropped && <Button type="button" variant="outline" onClick={() => onSelect(project.id)}>Start Project</Button>}
         {onSelect && status === "In Progress" && <Button type="button" variant="outline" onClick={() => onSelect(project.id)}>Continue</Button>}
+        {dropped && onRestart && <Button type="button" variant="outline" onClick={() => onRestart(project.id)}>Restart project</Button>}
+        {status === "In Progress" && onDrop && <Button type="button" variant="outline" onClick={() => onDrop(project.id)}>Drop project</Button>}
+        {!row?.approved && status !== "Available" && onRestart && !dropped && <Button type="button" variant="outline" onClick={() => onRestart(project.id)}>Restart deadline</Button>}
         <Button variant="outline" asChild>
           <Link href={resourcesHref}>View Guide</Link>
         </Button>
       </div>
     </Card>
+  );
+}
+
+function DeadlineNote({ project, row, dropped }: { project: CurriculumProject; row?: ProgressRow; dropped?: boolean }) {
+  if (dropped) return <p className="mt-2 text-xs text-muted-foreground">This project was dropped. Restart it to begin a new deadline.</p>;
+  if (!project.deadlineDays && !row?.dueAt) return null;
+  const overdue = Boolean(row?.dueAt && !row.approved && new Date(row.dueAt).getTime() < Date.now());
+  return (
+    <p className={`mt-2 text-xs ${overdue ? "text-red-700" : "text-muted-foreground"}`}>
+      {row?.dueAt ? `${overdue ? "Overdue" : "Due"} ${when(row.dueAt)}` : `${project.deadlineDays} days after you start`}
+    </p>
   );
 }
 

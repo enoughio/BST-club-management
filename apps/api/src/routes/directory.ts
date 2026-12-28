@@ -49,7 +49,9 @@ directoryRouter.get(
         status: true,
         charterDate: true,
         membershipFeeAmount: true,
+        halfYearFeeAmount: true,
         quarterlyFeeAmount: true,
+        registrationFeeAmount: true,
         currency: true,
       },
     });

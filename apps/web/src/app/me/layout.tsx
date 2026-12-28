@@ -18,6 +18,9 @@ export default function MeLayout({ children }: { children: React.ReactNode }) {
     ...(user?.offices.length
       ? [{ href: "/me/officer", label: "Officer", icon: <Shield className={icon} /> }]
       : []),
+    ...(user?.adminClubs[0]
+      ? [{ href: `/club/${user.adminClubs[0].clubId}`, label: "Club Admin", icon: <Shield className={icon} /> }]
+      : []),
   ];
   return (
     <Guard allow={() => true}>

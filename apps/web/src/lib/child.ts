@@ -23,13 +23,22 @@ export function ageOn(value: string | Date, on: Date = new Date()) {
   return age < 0 ? 0 : age;
 }
 
+export const MIN_MEMBER_AGE = 10;
+export const MAX_MEMBER_AGE = 17;
+
 export function ageBracket(age: number) {
-  if (age < 6) return "Under 6";
-  if (age <= 8) return "Ages 6–8";
-  if (age <= 11) return "Ages 9–11";
-  if (age <= 14) return "Ages 12–14";
-  if (age <= 17) return "Ages 15–17";
+  if (age < MIN_MEMBER_AGE) return "Under 10";
+  if (age <= 13) return "Ages 10–13";
+  if (age <= MAX_MEMBER_AGE) return "Ages 14–17";
   return "18+";
+}
+
+export function memberAgeError(dateOfBirth: string) {
+  if (!dateOfBirth) return "Date of birth is required. Members must be 10 to 17 years old.";
+  const age = ageOn(dateOfBirth);
+  if (age == null) return "Enter a valid date of birth.";
+  if (age < MIN_MEMBER_AGE || age > MAX_MEMBER_AGE) return "Members must be between 10 and 17 years old.";
+  return null;
 }
 
 export function nextBirthday(value: string | Date, from: Date = new Date()) {

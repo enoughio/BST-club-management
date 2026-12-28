@@ -1,12 +1,14 @@
 import { Router } from "express";
 import multer from "multer";
 import { z } from "zod";
-import { requireSuperAdmin, requireUser } from "../lib/access";
+import { currentClubAdmins, requireSuperAdmin, requireUser } from "../lib/access";
 import { writeAudit } from "../lib/audit";
 import { createAuthToken } from "../lib/auth";
 import { HttpError } from "../lib/errors";
 import { asyncHandler } from "../lib/http";
 import { periodEndsAt } from "../lib/dates";
+import { assertMemberAge } from "../lib/age";
+import { chargeAmount, FEE_PERIODS } from "../lib/fees";
 import { sendMemberJoinedFromNotice, sendMemberLeftNotice, sendNewMemberAdminNote, sendSetPassword } from "../lib/mailer";
 import { prisma } from "../lib/prisma";
 import { childProfileData } from "../lib/child";
@@ -16,7 +18,7 @@ import { putObject } from "../lib/storage";
 export const usersRouter = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
-const feePeriodSchema = z.enum(["ANNUAL", "QUARTERLY"]);
+const feePeriodSchema = z.enum(FEE_PERIODS);
 
 async function deliver(send: () => Promise<boolean>) {
   try {
@@ -27,12 +29,10 @@ async function deliver(send: () => Promise<boolean>) {
   }
 }
 
-function currentAdmin(clubId: string) {
-  return prisma.clubAdmin.findFirst({
-    where: { clubId, endedAt: null },
-    orderBy: { appointedAt: "desc" },
-    include: { user: { select: { name: true, email: true } } },
-  });
+async function notifyClubAdmins(clubId: string, send: (admin: { name: string; email: string }) => Promise<boolean>) {
+  const admins = await currentClubAdmins(clubId);
+  const results = await Promise.all(admins.map((row) => deliver(() => send(row.user))));
+  return { admins, sent: results.some(Boolean) };
 }
 
 const profileFields = {
@@ -131,9 +131,8 @@ usersRouter.post(
       .parse(req.body);
     const club = await prisma.club.findUnique({ where: { id: body.clubId } });
     if (!club) throw new HttpError(404, "Club not found");
-    if (body.feePeriod === "QUARTERLY" && club.quarterlyFeeAmount == null) {
-      throw new HttpError(400, "This club does not offer quarterly membership");
-    }
+    chargeAmount(club, body.feePeriod, "NEW");
+    assertMemberAge(body.dateOfBirth);
     const email = body.email.toLowerCase();
     const paidAt = new Date(`${body.paymentDate}T00:00:00.000Z`);
     const endsAt = periodEndsAt(paidAt, body.feePeriod);
@@ -202,19 +201,18 @@ usersRouter.post(
         return sendSetPassword(created.user.email, created.user.name, url);
       });
     }
-    const admin = await currentAdmin(club.id);
-    const adminEmailSent = admin
-      ? await deliver(() =>
-          sendNewMemberAdminNote({
-            to: admin.user.email,
-            adminName: admin.user.name,
-            memberName: created.user.name,
-            memberEmail: created.user.email,
-            clubName: club.name,
-            askedToSetPassword: created.needsPassword,
-          }),
-        )
-      : false;
+    const adminNotice = await notifyClubAdmins(club.id, (admin) =>
+      sendNewMemberAdminNote({
+        to: admin.email,
+        adminName: admin.name,
+        memberName: created.user.name,
+        memberEmail: created.user.email,
+        clubName: club.name,
+        askedToSetPassword: created.needsPassword,
+      }),
+    );
+    const admin = adminNotice.admins[0];
+    const adminEmailSent = adminNotice.sent;
     await writeAudit({
       actorId: actor.id,
       action: "member.manual_create",
@@ -268,7 +266,7 @@ usersRouter.post(
         where: { clubId: fromClub.id, userId: member.id, endedAt: null },
       });
       if (sourceAdmin) {
-        throw new HttpError(400, "This member is the club admin of the source club. Appoint another admin first.");
+        throw new HttpError(400, "This member is a Club Admin of the source club. Remove that appointment first.");
       }
       await tx.officerRole.updateMany({
         where: { clubId: fromClub.id, userId: member.id, endedAt: null },
@@ -301,19 +299,16 @@ usersRouter.post(
         },
       });
     });
-    const [leftAdmin, joinedAdmin] = await Promise.all([currentAdmin(fromClub.id), currentAdmin(toClub.id)]);
     const notice = {
       memberName: member.name,
       memberEmail: member.email,
       fromClubName: fromClub.name,
       toClubName: toClub.name,
     };
-    const leftAdminEmailSent = leftAdmin
-      ? await deliver(() => sendMemberLeftNotice({ to: leftAdmin.user.email, adminName: leftAdmin.user.name, ...notice }))
-      : false;
-    const joinedAdminEmailSent = joinedAdmin
-      ? await deliver(() => sendMemberJoinedFromNotice({ to: joinedAdmin.user.email, adminName: joinedAdmin.user.name, ...notice }))
-      : false;
+    const leftNotice = await notifyClubAdmins(fromClub.id, (admin) => sendMemberLeftNotice({ to: admin.email, adminName: admin.name, ...notice }));
+    const joinedNotice = await notifyClubAdmins(toClub.id, (admin) => sendMemberJoinedFromNotice({ to: admin.email, adminName: admin.name, ...notice }));
+    const leftAdminEmailSent = leftNotice.sent;
+    const joinedAdminEmailSent = joinedNotice.sent;
     await writeAudit({
       actorId: actor.id,
       action: "membership.transfer",
@@ -403,6 +398,11 @@ usersRouter.patch(
         status: z.enum(["INVITED", "ACTIVE", "SUSPENDED"]).optional(),
       })
       .parse(req.body);
+    const existing = await prisma.user.findUnique({ where: { id: req.params.id } });
+    if (!existing) throw new HttpError(404, "User not found");
+    if (existing.role !== "SUPER_ADMIN" && body.dateOfBirth !== undefined) {
+      assertMemberAge(body.dateOfBirth);
+    }
     const user = await prisma.user.update({
       where: { id: req.params.id },
       data: {
@@ -516,6 +516,9 @@ profileRouter.patch(
   asyncHandler(async (req, res) => {
     const actor = requireUser(req);
     const body = z.object({ ...profileFields, name: profileFields.name.optional() }).parse(req.body);
+    if (actor.role !== "SUPER_ADMIN" && body.dateOfBirth !== undefined) {
+      assertMemberAge(body.dateOfBirth);
+    }
     await prisma.user.update({
       where: { id: actor.id },
       data: {
@@ -589,10 +592,14 @@ profileRouter.get(
   "/meetings",
   asyncHandler(async (req, res) => {
     const user = requireUser(req);
-    const memberships = await prisma.membership.findMany({
-      where: { userId: user.id },
-      select: { clubId: true, status: true },
-    });
+    const [memberships, offices, admins] = await Promise.all([
+      prisma.membership.findMany({
+        where: { userId: user.id },
+        select: { clubId: true, status: true },
+      }),
+      prisma.officerRole.findMany({ where: { userId: user.id, endedAt: null }, select: { clubId: true } }),
+      prisma.clubAdmin.findMany({ where: { userId: user.id, endedAt: null }, select: { clubId: true } }),
+    ]);
     const clubIds = [...new Set(memberships.map((row) => row.clubId))];
     const activeClubIds = [...new Set(memberships.filter((row) => row.status === "ACTIVE").map((row) => row.clubId))];
     const today = new Date();
@@ -618,25 +625,21 @@ profileRouter.get(
       }),
     ]);
     const meetingIds = [...upcoming, ...past].map((meeting) => meeting.id);
-    const [dutyItems, offices, admins] = await Promise.all([
-      meetingIds.length
-        ? prisma.agendaItem.findMany({
-            where: { meetingId: { in: meetingIds }, role: { in: ["SPEECH_EVALUATOR", "CHIEF_EVALUATOR", "PREPARED_SPEAKER"] } },
-            select: {
-              id: true,
-              meetingId: true,
-              role: true,
-              assigneeId: true,
-              targetUserId: true,
-              assignee: { select: { name: true } },
-              targetUser: { select: { name: true } },
-              report: { select: { fileName: true } },
-            },
-          })
-        : Promise.resolve([]),
-      prisma.officerRole.findMany({ where: { userId: user.id, endedAt: null }, select: { clubId: true } }),
-      prisma.clubAdmin.findMany({ where: { userId: user.id, endedAt: null }, select: { clubId: true } }),
-    ]);
+    const dutyItems = meetingIds.length
+      ? await prisma.agendaItem.findMany({
+          where: { meetingId: { in: meetingIds }, role: { in: ["SPEECH_EVALUATOR", "CHIEF_EVALUATOR", "PREPARED_SPEAKER"] } },
+          select: {
+            id: true,
+            meetingId: true,
+            role: true,
+            assigneeId: true,
+            targetUserId: true,
+            assignee: { select: { name: true } },
+            targetUser: { select: { name: true } },
+            report: { select: { fileName: true } },
+          },
+        })
+      : [];
     const staffClubs = new Set([...offices.map((row) => row.clubId), ...admins.map((row) => row.clubId)]);
     const superAdmin = user.role === "SUPER_ADMIN";
     function reportsFor(meeting: { id: string; clubId: string }) {

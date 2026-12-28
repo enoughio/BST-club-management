@@ -33,6 +33,10 @@ export default function ClubLayout({ children }: { children: React.ReactNode }) 
     { href: `/club/${clubId}/profile`, label: "Profile" },
     { href: `/club/${clubId}/dues`, label: "Dues" },
     { href: `/club/${clubId}/messages`, label: "Messages" },
+    { href: "/me", label: "Member view" },
+    ...(user?.offices.some((office) => office.clubId === clubId)
+      ? [{ href: `/club/${clubId}/officer`, label: "Committee" }]
+      : []),
   ];
   const preview = user?.role === "SUPER_ADMIN" && !user.adminClubs.some((club) => club.clubId === clubId);
   return (

@@ -11,14 +11,14 @@ import {
 } from "../lib/auth";
 import { HttpError } from "../lib/errors";
 import { asyncHandler } from "../lib/http";
-import { sendPasswordReset } from "../lib/mailer";
+import { mailConfigured, sendPasswordReset } from "../lib/mailer";
 import { prisma } from "../lib/prisma";
 import { sessionFor } from "../lib/serialize";
 
 export const authRouter = Router();
 
 const credentials = z.object({
-  email: z.string().email(),
+  email: z.string().trim().email(),
   password: z.string().min(8).max(200),
 });
 
@@ -83,12 +83,14 @@ authRouter.get(
 authRouter.post(
   "/forgot-password",
   asyncHandler(async (req, res) => {
-    const body = z.object({ email: z.string().email() }).parse(req.body);
+    const body = z.object({ email: z.string().trim().email() }).parse(req.body);
     const user = await prisma.user.findUnique({ where: { email: body.email.toLowerCase() } });
     if (user && user.status !== "SUSPENDED") {
+      if (!mailConfigured()) throw new HttpError(503, "Mail is not configured");
       const token = await createAuthToken(user.id, "RESET", 1);
       const url = `${process.env.WEB_ORIGIN || "http://localhost:3000"}/reset-password?token=${token}`;
-      await sendPasswordReset(user.email, url);
+      const sent = await sendPasswordReset(user.email, url);
+      if (!sent) throw new HttpError(503, "Could not send reset email");
     }
     res.json({ ok: true });
   }),

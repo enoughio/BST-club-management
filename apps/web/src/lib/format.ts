@@ -1,7 +1,29 @@
 import { TITLES } from "./types";
 
 export function feePeriodPhrase(period?: string | null) {
-  return period === "QUARTERLY" ? "per quarter" : "per year";
+  if (period === "QUARTERLY") return "for 3 months";
+  if (period === "HALF_YEAR") return "for 6 months";
+  return "for 1 year";
+}
+
+export function feePeriodLabel(period?: string | null) {
+  if (period === "QUARTERLY") return "3 months";
+  if (period === "HALF_YEAR") return "6 months";
+  return "1 year";
+}
+
+export function tenureFeeMinor(club: { membershipFeeAmount: number; halfYearFeeAmount?: number | null; quarterlyFeeAmount?: number | null }, period: string) {
+  if (period === "QUARTERLY" && typeof club.quarterlyFeeAmount === "number") return club.quarterlyFeeAmount;
+  if (period === "HALF_YEAR" && typeof club.halfYearFeeAmount === "number") return club.halfYearFeeAmount;
+  return club.membershipFeeAmount;
+}
+
+export function offeredFeePeriods(club: { halfYearFeeAmount?: number | null; quarterlyFeeAmount?: number | null }) {
+  const periods: Array<"QUARTERLY" | "HALF_YEAR" | "ANNUAL"> = [];
+  if (typeof club.quarterlyFeeAmount === "number") periods.push("QUARTERLY");
+  if (typeof club.halfYearFeeAmount === "number") periods.push("HALF_YEAR");
+  periods.push("ANNUAL");
+  return periods;
 }
 
 export function money(amount: number, currency = "INR") {
