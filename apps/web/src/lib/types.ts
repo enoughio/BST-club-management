@@ -1,4 +1,4 @@
-export type FeePeriod = "ANNUAL" | "QUARTERLY";
+export type FeePeriod = "ANNUAL" | "HALF_YEAR" | "QUARTERLY";
 
 export type SessionUser = {
   id: string;
@@ -51,14 +51,19 @@ export type Club = {
   description?: string | null;
   charterDate: string;
   status: string;
-  /** Annual fee in minor units. */
+  /** One-year fee in minor units. */
   membershipFeeAmount: number;
-  /** Quarterly fee in minor units. Null or omitted means annual membership only. */
+  /** Six-month fee in minor units. Null or omitted means this tenure is not offered. */
+  halfYearFeeAmount?: number | null;
+  /** Three-month fee in minor units. Null or omitted means this tenure is not offered. */
   quarterlyFeeAmount?: number | null;
+  /** One-time fee charged on a new membership. Null or omitted means no registration fee. */
+  registrationFeeAmount?: number | null;
   currency: string;
   electionIntervalMonths: number;
   nextElectionAt: string;
   currentAdmin?: { id: string; name: string; email: string; phone?: string | null } | null;
+  currentAdmins?: { id: string; name: string; email: string; phone?: string | null }[];
   /** Present only on the headquarters club list. */
   stats?: { totalMembers: number; activeMembers: number; lastMeetingAt: string | null; unpaidCount: number; unpaidMinor: number };
 };

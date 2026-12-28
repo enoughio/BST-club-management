@@ -44,7 +44,7 @@ Amounts are minor currency units (paise when the currency is INR).
 | POST | `/applications/:token/verify` | Public | `{ razorpay_order_id, razorpay_payment_id, razorpay_signature }`. Verifies the signature and activates the membership |
 | POST | `/webhooks/razorpay` | Razorpay signature | `payment.captured` runs the same activation and does not create a second membership |
 
-Form fields: `name`, `email`, `phone`, `dateOfBirth` (`YYYY-MM-DD`), `gender`, `address`, `city`, `occupation`, `goals`. The email must match the invitation.
+Form fields: `name`, `email`, `phone`, `dateOfBirth` (`YYYY-MM-DD`), `gender`, `address`, `city`, `occupation`, `goals`. The email must match the invitation. Members must be 10 to 17 years old. Tenure is `QUARTERLY` (3 months), `HALF_YEAR` (6 months), or `ANNUAL` (1 year). A new membership also pays the club registration fee when one is set.
 
 A new account receives a set-password email. Reinstatement updates the known profile and sets that club membership back to `ACTIVE`.
 
@@ -63,19 +63,22 @@ A new account receives a set-password email. Reinstatement updates the known pro
 | GET | `/me/dues` | User | Own invoices |
 | GET | `/me/meetings` | User | `{ upcoming, attended }` for the member, not the club archive |
 | GET | `/me/progress` | User | Levels, projects, progress, certificates |
-| POST | `/me/projects/:projectId/select` | User | Marks a project as selected |
+| POST | `/me/projects/:projectId/select` | User | Starts a project and sets the deadline when the project has one |
+| POST | `/me/projects/:projectId/drop` | User | Drops an unfinished project |
+| POST | `/me/projects/:projectId/restart` | User | Restarts a dropped or unfinished project and resets the deadline |
 
 ## Clubs
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/clubs?q=` | User | Super Admin sees every club and its current Club Admin. Others see their clubs |
-| POST | `/clubs` | Super Admin | `name`, `city`, `charterDate`, `membershipFeeAmount`, `electionIntervalMonths` required. Optional `currency`, `status`, `address`, `meetingSchedule`, `description` |
-| GET | `/clubs/:id` | User | Club, current admin, and members for Super Admin or club staff |
+| POST | `/clubs` | Super Admin | `name`, `city`, `charterDate`, `membershipFeeAmount`, `electionIntervalMonths` required. Optional `halfYearFeeAmount`, `quarterlyFeeAmount`, `registrationFeeAmount`, `currency`, `status`, `address`, `meetingSchedule`, `description` |
+| GET | `/clubs/:id` | User | Club, current admins, and members for Super Admin or club staff |
 | PATCH | `/clubs/:id` | Super Admin or Club Admin | Profile fields. Status is Super Admin only |
-| PATCH | `/clubs/:id/billing` | Super Admin | Fee, currency, and election interval. Interval changes reschedule `nextElectionAt` |
+| PATCH | `/clubs/:id/billing` | Super Admin | 1-year, 6-month, and 3-month fees, registration fee, currency, and election interval. Interval changes reschedule `nextElectionAt` |
 | DELETE | `/clubs/:id` | Super Admin | Deletes the club |
-| POST | `/clubs/:id/admin` | Super Admin | `{ userId }` of an active member. Ends the previous appointment |
+| POST | `/clubs/:id/admin` | Super Admin | `{ userId }` of an active member. Adds another Club Admin. Committee members may also be admins |
+| DELETE | `/clubs/:id/admins/:userId` | Super Admin | Ends that Club Admin appointment |
 | GET | `/clubs/:id/officers?scope=current\|past` | Super Admin or that Club Admin | Current holders, or past terms grouped by election or dates |
 | PUT | `/clubs/:id/officers` | Super Admin or Club Admin | `{ officers: [{ title, userId }] }`. `userId: null` vacates a title. Rejected while an election is open |
 | GET | `/clubs/:id/members` | Club staff | Member cards for the club |
@@ -166,8 +169,8 @@ A daily job opens an election when `nextElectionAt` is due, moves it to voting a
 | GET | `/reports/overview.xlsx` | Super Admin | Excel download |
 | GET | `/reports/clubs/:id/health.pdf` | Super Admin | PDF download |
 | GET | `/reports/clubs/:id/health.xlsx` | Super Admin | Excel download |
-| GET | `/settings` | Public | Organization name, color, default fee |
-| PATCH | `/settings` | Super Admin | `{ name?, primaryColor?, defaultFeeAmount?, defaultCurrency?, supportEmail? }` |
+| GET | `/settings` | Public | Organization name, color, default fee, and role time limits |
+| PATCH | `/settings` | Super Admin | `{ name?, primaryColor?, defaultFeeAmount?, defaultCurrency?, supportEmail?, roleTimeLimits? }` |
 | GET | `/audit-logs?page=&pageSize=&action=&entityType=` | Super Admin | Audit rows. There is no audit page in the web app |
 | GET | `/directory/clubs?q=` | Public | Active and provisional clubs |
 | GET | `/directory/clubs/:slug` | Public | Public club profile, including the fee |

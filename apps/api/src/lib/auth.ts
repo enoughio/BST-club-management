@@ -57,9 +57,15 @@ export function verifyRefreshToken(token: string) {
   return payload.sub;
 }
 
+function cookieSecure() {
+  const origin = process.env.WEB_ORIGIN || "http://localhost:3000";
+  if (origin.startsWith("http://")) return false;
+  return process.env.COOKIE_SECURE === "true" || process.env.NODE_ENV === "production";
+}
+
 function cookieOptions(maxAge: number): CookieOptions {
   const sameSite = (process.env.COOKIE_SAMESITE || "lax") as CookieOptions["sameSite"];
-  const secure = process.env.COOKIE_SECURE === "true" || process.env.NODE_ENV === "production";
+  const secure = cookieSecure();
   return {
     httpOnly: true,
     sameSite,

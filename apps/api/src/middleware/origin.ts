@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { isAllowedWebOrigin } from "../lib/origins";
 
 const SAFE = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -11,9 +12,8 @@ export function originGuard(req: Request, res: Response, next: NextFunction) {
     next();
     return;
   }
-  const allowed = process.env.WEB_ORIGIN || "http://localhost:3000";
   const origin = req.get("origin");
-  if (origin !== allowed) {
+  if (!isAllowedWebOrigin(origin)) {
     res.status(403).json({ error: "Origin not allowed" });
     return;
   }

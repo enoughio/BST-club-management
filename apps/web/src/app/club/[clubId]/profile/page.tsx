@@ -97,8 +97,10 @@ export default function ClubProfilePage() {
             <div title="Headquarters sets the fee. Club admins cannot change it here.">
               <dt className="text-muted-foreground">Membership fees</dt>
               <dd className="font-medium">
-                {money(club.membershipFeeAmount, club.currency)} per year
-                <span className="block text-sm font-normal text-muted-foreground">{club.quarterlyFeeAmount == null ? "Annual membership only" : `${money(club.quarterlyFeeAmount, club.currency)} per quarter`}</span>
+                {money(club.membershipFeeAmount, club.currency)} for 1 year
+                <span className="block text-sm font-normal text-muted-foreground">{club.halfYearFeeAmount == null ? "No 6-month tenure" : `${money(club.halfYearFeeAmount, club.currency)} for 6 months`}</span>
+                <span className="block text-sm font-normal text-muted-foreground">{club.quarterlyFeeAmount == null ? "No 3-month tenure" : `${money(club.quarterlyFeeAmount, club.currency)} for 3 months`}</span>
+                {club.registrationFeeAmount ? <span className="block text-sm font-normal text-muted-foreground">{money(club.registrationFeeAmount, club.currency)} registration for new members</span> : null}
               </dd>
             </div>
             <div title="Headquarters sets how often this club elects officers.">

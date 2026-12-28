@@ -14,6 +14,8 @@ import { sendMeetingNotice } from "../lib/mailer";
 import { notifyUsers } from "../lib/notify";
 import { prisma } from "../lib/prisma";
 import { AGENDA_ROLES, roleLabel } from "../lib/serialize";
+import { recordLevelCompletion } from "../lib/progress";
+import { normalizeRoleTimeLimits, roleTimeLimit } from "../lib/role-times";
 import { deleteObject, getObject, putObject } from "../lib/storage";
 
 export const meetingsRouter = Router();
@@ -62,11 +64,15 @@ const meetingFields = {
 meetingsRouter.get(
   "/clubs/:id/meetings",
   asyncHandler(async (req, res) => {
-    const club = await clubOr404(req.params.id);
     const user = requireUser(req);
     const isSuper = user.role === "SUPER_ADMIN";
-    const isAdmin = Boolean(await currentClubAdmin(user.id, club.id));
-    const office = await currentOfficer(user.id, club.id);
+    const [club, adminRow, office] = await Promise.all([
+      prisma.club.findUnique({ where: { id: req.params.id } }),
+      currentClubAdmin(user.id, req.params.id),
+      currentOfficer(user.id, req.params.id),
+    ]);
+    if (!club) throw new HttpError(404, "Club not found");
+    const isAdmin = Boolean(adminRow);
     if (!isSuper && !isAdmin && !office) throw new HttpError(403, "Club staff access required");
     let scope = String(req.query.scope || "all");
     const limitedOfficer = !isSuper && !isAdmin && office?.title !== "PRESIDENT";
@@ -149,6 +155,8 @@ meetingsRouter.patch(
       await assertDateFree(meeting.clubId, meetingDate, meeting.id);
     }
     if (body.agenda) await assertAgenda(meeting.clubId, body.agenda);
+    const settings = await prisma.orgSettings.findUnique({ where: { id: "org" } });
+    const limits = normalizeRoleTimeLimits(settings?.roleTimeLimits);
     const updated = await prisma.$transaction(async (tx) => {
       if (body.agenda) {
         await tx.agendaItem.deleteMany({ where: { meetingId: meeting.id } });
@@ -161,7 +169,7 @@ meetingsRouter.patch(
             assigneeId: item.assigneeId || null,
             targetUserId: item.targetUserId || null,
             projectId: item.projectId || null,
-            durationMin: item.durationMin || null,
+            durationMin: item.durationMin || roleTimeLimit(limits, item.role),
             notes: item.notes || null,
           })),
         });
@@ -329,6 +337,7 @@ meetingsRouter.post(
       where: { userId_projectId: { userId: speaker.assigneeId, projectId: speaker.projectId } },
     });
     if (existing?.approved) throw new HttpError(409, "This project is already approved");
+    if (existing?.droppedAt) throw new HttpError(400, "This project was dropped. The member must restart it before it can be approved");
     const saved = await prisma.$transaction(async (tx) => {
       const progress = await tx.memberProject.upsert({
         where: { userId_projectId: { userId: speaker.assigneeId!, projectId: speaker.projectId! } },
@@ -365,6 +374,9 @@ meetingsRouter.post(
       }
       return progress;
     });
+    if (body.approved) {
+      await recordLevelCompletion(speaker.assigneeId, speaker.projectId).catch((error) => console.error(error));
+    }
     res.json({ memberProject: saved });
   }),
 );

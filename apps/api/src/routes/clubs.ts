@@ -50,6 +50,7 @@ clubsRouter.get(
           return {
             ...club,
             currentAdmin: club.admins[0]?.user || null,
+            currentAdmins: club.admins.map((row) => row.user),
             admins: undefined,
             stats: {
               totalMembers: counts.reduce((sum, row) => sum + row._count, 0),
@@ -85,7 +86,9 @@ clubsRouter.post(
         charterDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         status: z.enum(["ACTIVE", "INACTIVE", "PROVISIONAL"]).optional(),
         membershipFeeAmount: z.number().int().positive(),
+        halfYearFeeAmount: z.number().int().positive().nullable().optional(),
         quarterlyFeeAmount: z.number().int().positive().nullable().optional(),
+        registrationFeeAmount: z.number().int().positive().nullable().optional(),
         currency: z.string().length(3).optional(),
         electionIntervalMonths: z.number().int().min(1).max(60),
       })
@@ -105,7 +108,9 @@ clubsRouter.post(
         charterDate,
         status: body.status || "ACTIVE",
         membershipFeeAmount: body.membershipFeeAmount,
+        halfYearFeeAmount: body.halfYearFeeAmount ?? null,
         quarterlyFeeAmount: body.quarterlyFeeAmount ?? null,
+        registrationFeeAmount: body.registrationFeeAmount ?? null,
         currency: (body.currency || "INR").toUpperCase(),
         electionIntervalMonths: body.electionIntervalMonths,
         nextElectionAt: addMonths(charterDate, body.electionIntervalMonths),
@@ -120,22 +125,26 @@ clubsRouter.get(
   "/:id",
   asyncHandler(async (req, res) => {
     const user = requireUser(req);
-    const club = await prisma.club.findUnique({
-      where: { id: req.params.id },
-      include: { admins: { where: { endedAt: null }, include: { user: { select: { id: true, name: true, email: true } } } } },
-    });
-    if (!club) throw new HttpError(404, "Club not found");
     const isSuper = user.role === "SUPER_ADMIN";
-    const isAdmin = Boolean(await prisma.clubAdmin.findFirst({ where: { clubId: club.id, userId: user.id, endedAt: null } }));
-    const isStaff = isAdmin || Boolean(await prisma.officerRole.findFirst({ where: { clubId: club.id, userId: user.id, endedAt: null } }));
-    let members: unknown[] = [];
-    if (isSuper || isStaff) {
-      const rows = await prisma.membership.findMany({
-        where: { clubId: club.id },
+    const [club, adminRow, officerRow, memberRows] = await Promise.all([
+      prisma.club.findUnique({
+        where: { id: req.params.id },
+        include: { admins: { where: { endedAt: null }, include: { user: { select: { id: true, name: true, email: true } } } } },
+      }),
+      prisma.clubAdmin.findFirst({ where: { clubId: req.params.id, userId: user.id, endedAt: null } }),
+      prisma.officerRole.findFirst({ where: { clubId: req.params.id, userId: user.id, endedAt: null } }),
+      prisma.membership.findMany({
+        where: { clubId: req.params.id },
         include: { user: { select: { id: true, name: true, email: true, phone: true, city: true, status: true, dateOfBirth: true, school: true, grade: true, consentPhoto: true, consentParticipation: true, consentData: true } } },
         orderBy: { joinedAt: "asc" },
-      });
-      members = rows.map((row) => ({
+      }),
+    ]);
+    if (!club) throw new HttpError(404, "Club not found");
+    const isAdmin = Boolean(adminRow);
+    const isStaff = isAdmin || Boolean(officerRow);
+    let members: unknown[] = [];
+    if (isSuper || isStaff) {
+      members = memberRows.map((row) => ({
         membershipId: row.id,
         status: row.status,
         joinedAt: row.joinedAt,
@@ -145,7 +154,7 @@ clubsRouter.get(
       }));
     }
     res.json({
-      club: { ...club, admins: undefined, currentAdmin: club.admins[0]?.user || null },
+      club: { ...club, admins: undefined, currentAdmin: club.admins[0]?.user || null, currentAdmins: club.admins.map((row) => row.user) },
       members,
     });
   }),
@@ -183,7 +192,9 @@ clubsRouter.patch(
     const body = z
       .object({
         membershipFeeAmount: z.number().int().positive().optional(),
+        halfYearFeeAmount: z.number().int().positive().nullable().optional(),
         quarterlyFeeAmount: z.number().int().positive().nullable().optional(),
+        registrationFeeAmount: z.number().int().nonnegative().nullable().optional(),
         currency: z.string().length(3).optional(),
         electionIntervalMonths: z.number().int().min(1).max(60).optional(),
       })
@@ -201,7 +212,9 @@ clubsRouter.patch(
       where: { id: club.id },
       data: {
         membershipFeeAmount: body.membershipFeeAmount,
+        halfYearFeeAmount: body.halfYearFeeAmount,
         quarterlyFeeAmount: body.quarterlyFeeAmount,
+        registrationFeeAmount: body.registrationFeeAmount === 0 ? null : body.registrationFeeAmount,
         currency: body.currency?.toUpperCase(),
         electionIntervalMonths: body.electionIntervalMonths,
         nextElectionAt,
@@ -212,7 +225,7 @@ clubsRouter.patch(
       action: "club.billing",
       entityType: "Club",
       entityId: club.id,
-      snapshot: { membershipFeeAmount: updated.membershipFeeAmount, quarterlyFeeAmount: updated.quarterlyFeeAmount, electionIntervalMonths: updated.electionIntervalMonths },
+      snapshot: { membershipFeeAmount: updated.membershipFeeAmount, halfYearFeeAmount: updated.halfYearFeeAmount, quarterlyFeeAmount: updated.quarterlyFeeAmount, registrationFeeAmount: updated.registrationFeeAmount, electionIntervalMonths: updated.electionIntervalMonths },
     });
     res.json({ club: updated });
   }),
@@ -241,12 +254,11 @@ clubsRouter.post(
     if (!membership || membership.status !== "ACTIVE") {
       throw new HttpError(400, "The Club Admin must already be an active member of this club");
     }
-    const appointment = await prisma.$transaction(async (tx) => {
-      await tx.clubAdmin.updateMany({ where: { clubId: club.id, endedAt: null }, data: { endedAt: new Date() } });
-      return tx.clubAdmin.create({
-        data: { clubId: club.id, userId: body.userId, appointedById: actor.id },
-        include: { user: { select: { id: true, name: true, email: true } } },
-      });
+    const already = await prisma.clubAdmin.findFirst({ where: { clubId: club.id, userId: body.userId, endedAt: null } });
+    if (already) throw new HttpError(400, "This member is already a Club Admin");
+    const appointment = await prisma.clubAdmin.create({
+      data: { clubId: club.id, userId: body.userId, appointedById: actor.id },
+      include: { user: { select: { id: true, name: true, email: true } } },
     });
     await writeAudit({
       actorId: actor.id,
@@ -259,19 +271,50 @@ clubsRouter.post(
   }),
 );
 
+clubsRouter.delete(
+  "/:id/admins/:userId",
+  asyncHandler(async (req, res) => {
+    const actor = requireSuperAdmin(req);
+    const club = await clubOr404(req.params.id);
+    const current = await prisma.clubAdmin.findFirst({
+      where: { clubId: club.id, userId: req.params.userId, endedAt: null },
+    });
+    if (!current) throw new HttpError(404, "This member is not a current Club Admin");
+    await prisma.clubAdmin.update({ where: { id: current.id }, data: { endedAt: new Date() } });
+    await writeAudit({
+      actorId: actor.id,
+      action: "club.admin_remove",
+      entityType: "ClubAdmin",
+      entityId: current.id,
+      snapshot: { clubId: club.id, userId: req.params.userId },
+    });
+    res.json({ ok: true });
+  }),
+);
+
 clubsRouter.post(
   "/:id/admin/reset-password",
   asyncHandler(async (req, res) => {
     const actor = requireSuperAdmin(req);
     const club = await clubOr404(req.params.id);
-    const admin = await prisma.clubAdmin.findFirst({ where: { clubId: club.id, endedAt: null }, include: { user: true } });
-    if (!admin) throw new HttpError(400, "This club has no Club Admin yet");
-    if (admin.user.status === "SUSPENDED") throw new HttpError(400, "The Club Admin account is frozen");
-    const token = await createAuthToken(admin.userId, "RESET", 1);
-    const url = `${process.env.WEB_ORIGIN || "http://localhost:3000"}/reset-password?token=${token}`;
-    const sent = await sendPasswordReset(admin.user.email, url).then(() => true).catch(() => false);
-    await writeAudit({ actorId: actor.id, action: "club.admin_reset_password", entityType: "Club", entityId: club.id, snapshot: { userId: admin.userId } });
-    res.json({ ok: true, sent, email: admin.user.email });
+    const body = z.object({ userId: z.string().min(1).optional() }).parse(req.body || {});
+    const admins = await prisma.clubAdmin.findMany({
+      where: { clubId: club.id, endedAt: null, ...(body.userId ? { userId: body.userId } : {}) },
+      include: { user: true },
+      orderBy: { appointedAt: "asc" },
+    });
+    if (!admins.length) throw new HttpError(400, body.userId ? "This member is not a current Club Admin" : "This club has no Club Admin yet");
+    const results = [];
+    for (const admin of admins) {
+      if (admin.user.status === "SUSPENDED") continue;
+      const token = await createAuthToken(admin.userId, "RESET", 1);
+      const url = `${process.env.WEB_ORIGIN || "http://localhost:3000"}/reset-password?token=${token}`;
+      const sent = await sendPasswordReset(admin.user.email, url).then(() => true).catch(() => false);
+      results.push({ userId: admin.userId, email: admin.user.email, sent });
+    }
+    if (!results.length) throw new HttpError(400, "The Club Admin account is frozen");
+    await writeAudit({ actorId: actor.id, action: "club.admin_reset_password", entityType: "Club", entityId: club.id, snapshot: { userIds: results.map((row) => row.userId) } });
+    res.json({ ok: true, sent: results.every((row) => row.sent), email: results[0].email, results });
   }),
 );
 
@@ -280,20 +323,19 @@ clubsRouter.get(
   asyncHandler(async (req, res) => {
     const club = await clubOr404(req.params.id);
     await assertHqOrClubAdmin(req, club.id);
-    const [members, officers, lastAttendance, latestInvoices] = await Promise.all([
+    const [members, officers, meetingsAttended, latestInvoices] = await Promise.all([
       prisma.membership.findMany({
         where: { clubId: club.id },
         include: { user: { select: { id: true, name: true, email: true, phone: true, status: true } } },
         orderBy: [{ status: "asc" }, { joinedAt: "asc" }],
       }),
       prisma.officerRole.findMany({ where: { clubId: club.id, endedAt: null }, select: { userId: true, title: true } }),
-      prisma.attendance.groupBy({ by: ["userId"], where: { present: true, meeting: { clubId: club.id, status: "COMPLETED" } }, _max: { createdAt: true } }),
+      prisma.attendance.findMany({
+        where: { present: true, meeting: { clubId: club.id, status: "COMPLETED" } },
+        select: { userId: true, meeting: { select: { meetingDate: true } } },
+      }),
       prisma.duesInvoice.findMany({ where: { clubId: club.id }, orderBy: { createdAt: "desc" }, select: { userId: true, status: true, amount: true, paidAt: true } }),
     ]);
-    const meetingsAttended = await prisma.attendance.findMany({
-      where: { present: true, meeting: { clubId: club.id, status: "COMPLETED" } },
-      select: { userId: true, meeting: { select: { meetingDate: true } } },
-    });
     const lastMeeting = new Map<string, Date>();
     for (const row of meetingsAttended) {
       const current = lastMeeting.get(row.userId);
@@ -301,7 +343,6 @@ clubsRouter.get(
     }
     const latestInvoice = new Map<string, (typeof latestInvoices)[number]>();
     for (const row of latestInvoices) if (!latestInvoice.has(row.userId)) latestInvoice.set(row.userId, row);
-    void lastAttendance;
     res.json({
       members: members.map((row) => ({
         membershipId: row.id,
@@ -459,8 +500,9 @@ clubsRouter.get(
         orderBy: [{ status: "asc" }, { joinedAt: "asc" }],
       }),
       prisma.officerRole.findMany({ where: { clubId: club.id, endedAt: null }, select: { userId: true, title: true } }),
-      prisma.clubAdmin.findFirst({ where: { clubId: club.id, endedAt: null }, orderBy: { appointedAt: "desc" }, select: { userId: true } }),
+      prisma.clubAdmin.findMany({ where: { clubId: club.id, endedAt: null }, select: { userId: true } }),
     ]);
+    const adminIds = new Set(admin.map((row) => row.userId));
     const officesByUser = new Map<string, string[]>();
     for (const officer of officers) {
       const held = officesByUser.get(officer.userId) || [];
@@ -475,7 +517,7 @@ clubsRouter.get(
         endedAt: row.endedAt,
         ...membershipTenure(row),
         offices: officesByUser.get(row.userId) || [],
-        isClubAdmin: admin?.userId === row.userId,
+        isClubAdmin: adminIds.has(row.userId),
         user: row.user,
       })),
     });

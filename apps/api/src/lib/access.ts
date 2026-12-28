@@ -29,6 +29,14 @@ export async function currentClubAdmin(userId: string, clubId: string) {
   });
 }
 
+export async function currentClubAdmins(clubId: string) {
+  return prisma.clubAdmin.findMany({
+    where: { clubId, endedAt: null },
+    include: { user: { select: { id: true, name: true, email: true, phone: true, status: true } } },
+    orderBy: { appointedAt: "asc" },
+  });
+}
+
 export async function assertClubAdmin(userId: string, clubId: string) {
   const row = await currentClubAdmin(userId, clubId);
   if (!row) throw new HttpError(403, "Club Admin access required");
@@ -51,21 +59,23 @@ export async function currentOfficer(userId: string, clubId: string, title?: Off
 export async function assertClubAdminOrPresident(req: Request, clubId: string) {
   const user = requireUser(req);
   if (user.role === "SUPER_ADMIN") return user;
-  const admin = await currentClubAdmin(user.id, clubId);
-  if (admin) return user;
-  const president = await currentOfficer(user.id, clubId, "PRESIDENT");
-  if (!president) throw new HttpError(403, "Club Admin or President access required");
-  return user;
+  const [admin, president] = await Promise.all([
+    currentClubAdmin(user.id, clubId),
+    currentOfficer(user.id, clubId, "PRESIDENT"),
+  ]);
+  if (admin || president) return user;
+  throw new HttpError(403, "Club Admin or President access required");
 }
 
 export async function assertStaff(req: Request, clubId: string) {
   const user = requireUser(req);
   if (user.role === "SUPER_ADMIN") return user;
-  const admin = await currentClubAdmin(user.id, clubId);
-  if (admin) return user;
-  const office = await currentOfficer(user.id, clubId);
-  if (!office) throw new HttpError(403, "Officer access required");
-  return user;
+  const [admin, office] = await Promise.all([
+    currentClubAdmin(user.id, clubId),
+    currentOfficer(user.id, clubId),
+  ]);
+  if (admin || office) return user;
+  throw new HttpError(403, "Officer access required");
 }
 
 export async function activeMembership(userId: string, clubId: string) {

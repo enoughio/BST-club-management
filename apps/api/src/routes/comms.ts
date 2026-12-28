@@ -7,6 +7,7 @@ import { asyncHandler } from "../lib/http";
 import { sendAnnouncementMail } from "../lib/mailer";
 import { notifyUsers } from "../lib/notify";
 import { prisma } from "../lib/prisma";
+import { normalizeRoleTimeLimits } from "../lib/role-times";
 
 export const commsRouter = Router();
 
@@ -14,8 +15,11 @@ commsRouter.get(
   "/announcements",
   asyncHandler(async (req, res) => {
     const user = requireUser(req);
-    const memberships = await prisma.membership.findMany({ where: { userId: user.id, status: "ACTIVE" }, select: { clubId: true } });
-    const clubIds = memberships.map((row) => row.clubId);
+    let clubIds: string[] = [];
+    if (user.role !== "SUPER_ADMIN") {
+      const memberships = await prisma.membership.findMany({ where: { userId: user.id, status: "ACTIVE" }, select: { clubId: true } });
+      clubIds = memberships.map((row) => row.clubId);
+    }
     const announcements = await prisma.announcement.findMany({
       where:
         user.role === "SUPER_ADMIN"
@@ -135,20 +139,20 @@ commsRouter.post(
   asyncHandler(async (req, res) => {
     const actor = requireSuperAdmin(req);
     const body = z.object({ clubId: z.string(), subject: z.string().min(2).max(160), body: z.string().min(1).max(5000) }).parse(req.body);
-    const admin = await prisma.clubAdmin.findFirst({
+    const admins = await prisma.clubAdmin.findMany({
       where: { clubId: body.clubId, endedAt: null },
       include: { user: true, club: true },
     });
-    if (!admin) throw new HttpError(400, "This club has no Club Admin");
+    if (!admins.length) throw new HttpError(400, "This club has no Club Admin");
     const conversation = await prisma.conversation.create({
       data: {
         clubId: body.clubId,
         subject: body.subject,
-        participants: { create: [{ userId: actor.id }, { userId: admin.userId }] },
+        participants: { create: [{ userId: actor.id }, ...admins.map((admin) => ({ userId: admin.userId }))] },
         messages: { create: { senderId: actor.id, body: body.body } },
       },
     });
-    await notifyUsers([admin.userId], "Message from Headquarters", body.subject, `/club/${body.clubId}/messages`);
+    await notifyUsers(admins.map((admin) => admin.userId), "Message from Headquarters", body.subject, `/club/${body.clubId}/messages`);
     res.status(201).json({ conversation });
   }),
 );
@@ -249,17 +253,19 @@ settingsRouter.get(
   "/",
   asyncHandler(async (_req, res) => {
     const settings = await prisma.orgSettings.findUnique({ where: { id: "org" } });
+    const base = settings || {
+      id: "org",
+      name: "Club Portal",
+      logoKey: null,
+      primaryColor: "#1d4ed8",
+      defaultFeeAmount: 150000,
+      defaultCurrency: "INR",
+      supportEmail: null,
+      requireGuideFile: true,
+      roleTimeLimits: null,
+    };
     res.json({
-      settings: settings || {
-        id: "org",
-        name: "Club Portal",
-        logoKey: null,
-        primaryColor: "#1d4ed8",
-        defaultFeeAmount: 150000,
-        defaultCurrency: "INR",
-        supportEmail: null,
-        requireGuideFile: true,
-      },
+      settings: { ...base, roleTimeLimits: normalizeRoleTimeLimits(base.roleTimeLimits) },
     });
   }),
 );
@@ -276,6 +282,7 @@ settingsRouter.patch(
         defaultCurrency: z.string().length(3).optional(),
         supportEmail: z.string().email().optional().nullable(),
         requireGuideFile: z.boolean().optional(),
+        roleTimeLimits: z.record(z.number().int().min(1).max(120)).optional(),
       })
       .parse(req.body);
     const settings = await prisma.orgSettings.upsert({
@@ -288,6 +295,7 @@ settingsRouter.patch(
         defaultCurrency: body.defaultCurrency || "INR",
         supportEmail: body.supportEmail || null,
         requireGuideFile: body.requireGuideFile ?? true,
+        roleTimeLimits: body.roleTimeLimits,
       },
       update: {
         name: body.name,
@@ -296,10 +304,11 @@ settingsRouter.patch(
         defaultCurrency: body.defaultCurrency?.toUpperCase(),
         supportEmail: body.supportEmail,
         requireGuideFile: body.requireGuideFile,
+        roleTimeLimits: body.roleTimeLimits,
       },
     });
     const { writeAudit } = await import("../lib/audit");
     await writeAudit({ actorId: actor.id, action: "settings.update", entityType: "OrgSettings", entityId: "org" });
-    res.json({ settings });
+    res.json({ settings: { ...settings, roleTimeLimits: normalizeRoleTimeLimits(settings.roleTimeLimits) } });
   }),
 );

@@ -3,6 +3,7 @@ import { Router } from "express";
 import multer from "multer";
 import { z } from "zod";
 import { requireSuperAdmin, requireUser } from "../lib/access";
+import { dueAtFrom } from "../lib/progress";
 import { writeAudit } from "../lib/audit";
 import { HttpError } from "../lib/errors";
 import { asyncHandler } from "../lib/http";
@@ -27,6 +28,7 @@ const snapshotSchema = z.object({
               title: z.string().max(160),
               description: z.string().max(4000).nullable().optional(),
               evaluationCriteria: z.string().max(4000).nullable().optional(),
+              deadlineDays: z.number().int().min(1).max(365).nullable().optional(),
               materials: z
                 .array(
                   z.object({
@@ -85,6 +87,7 @@ function toSnapshot(levels: Awaited<ReturnType<typeof loadTree>>): Snapshot {
         title: project.title,
         description: project.description,
         evaluationCriteria: project.evaluationCriteria,
+        deadlineDays: project.deadlineDays,
         materials: project.materials.map((material) => ({
           id: material.id,
           title: material.title,
@@ -225,6 +228,7 @@ async function applySnapshot(snapshot: Snapshot) {
           title: project.title.trim() || "Untitled project",
           description: blank(project.description),
           evaluationCriteria: blank(project.evaluationCriteria),
+          deadlineDays: project.deadlineDays && project.deadlineDays > 0 ? project.deadlineDays : null,
         };
         let projectId = project.id;
         if (existingProjectIds.has(project.id)) {
@@ -439,9 +443,14 @@ progressRouter.get(
   "/progress",
   asyncHandler(async (req, res) => {
     const user = requireUser(req);
-    const [levels, progress, certificates] = await Promise.all([
+    const [levels, progress, completions, certificates] = await Promise.all([
       prisma.level.findMany({ orderBy: { number: "asc" }, include: treeInclude }),
       prisma.memberProject.findMany({ where: { userId: user.id }, include: { project: true, evaluator: { select: { id: true, name: true } } } }),
+      prisma.levelCompletion.findMany({
+        where: { userId: user.id },
+        orderBy: { completedAt: "desc" },
+        include: { level: { select: { id: true, name: true, number: true } } },
+      }),
       prisma.certificate.findMany({
         where: { userId: user.id },
         orderBy: { issuedAt: "desc" },
@@ -461,10 +470,11 @@ progressRouter.get(
     let open = true;
     const withAccess = levels.map((level) => {
       const unlocked = open;
+      const complete = level.projects.length > 0 && level.projects.every((project) => approved.has(project.id));
       if (level.projects.some((project) => !approved.has(project.id))) open = false;
-      return { ...level, unlocked };
+      return { ...level, unlocked, complete };
     });
-    res.json({ levels: withAccess, progress, certificates });
+    res.json({ levels: withAccess, progress, certificates, completions });
   }),
 );
 
@@ -493,11 +503,66 @@ progressRouter.post(
     const existing = await prisma.memberProject.findUnique({
       where: { userId_projectId: { userId: user.id, projectId: project.id } },
     });
-    if (!existing) await assertLevelUnlocked(user.id, project.levelId);
+    if (existing?.approved) throw new HttpError(400, "This project is already approved");
+    if (!existing || existing.droppedAt) await assertLevelUnlocked(user.id, project.levelId);
+    const started = new Date();
+    const dueAt = dueAtFrom(started, project.deadlineDays);
     const row = await prisma.memberProject.upsert({
       where: { userId_projectId: { userId: user.id, projectId: project.id } },
-      create: { userId: user.id, projectId: project.id },
-      update: {},
+      create: { userId: user.id, projectId: project.id, selectedAt: started, dueAt },
+      update: existing?.droppedAt
+        ? { droppedAt: null, selectedAt: started, dueAt, score: null, feedback: null, evaluatorId: null, meetingId: null }
+        : {},
+    });
+    res.json({ memberProject: row });
+  }),
+);
+
+progressRouter.post(
+  "/projects/:projectId/drop",
+  asyncHandler(async (req, res) => {
+    const user = requireUser(req);
+    const row = await prisma.memberProject.findUnique({
+      where: { userId_projectId: { userId: user.id, projectId: req.params.projectId } },
+    });
+    if (!row) throw new HttpError(404, "This project has not been started");
+    if (row.approved) throw new HttpError(400, "An approved project cannot be dropped");
+    if (row.droppedAt) throw new HttpError(400, "This project is already dropped");
+    const updated = await prisma.memberProject.update({
+      where: { id: row.id },
+      data: { droppedAt: new Date() },
+    });
+    res.json({ memberProject: updated });
+  }),
+);
+
+progressRouter.post(
+  "/projects/:projectId/restart",
+  asyncHandler(async (req, res) => {
+    const user = requireUser(req);
+    const project = await prisma.project.findUnique({ where: { id: req.params.projectId } });
+    if (!project) throw new HttpError(404, "Project not found");
+    await assertLevelUnlocked(user.id, project.levelId);
+    const existing = await prisma.memberProject.findUnique({
+      where: { userId_projectId: { userId: user.id, projectId: project.id } },
+    });
+    if (existing?.approved) throw new HttpError(400, "An approved project cannot be restarted");
+    const started = new Date();
+    const dueAt = dueAtFrom(started, project.deadlineDays);
+    const row = await prisma.memberProject.upsert({
+      where: { userId_projectId: { userId: user.id, projectId: project.id } },
+      create: { userId: user.id, projectId: project.id, selectedAt: started, dueAt },
+      update: {
+        droppedAt: null,
+        selectedAt: started,
+        dueAt,
+        score: null,
+        feedback: null,
+        approved: false,
+        approvedAt: null,
+        evaluatorId: null,
+        meetingId: null,
+      },
     });
     res.json({ memberProject: row });
   }),

@@ -49,6 +49,7 @@ export function MeetingBuilder({ meetingId, clubId, canCancel, backHref }: { mee
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [roleTimes, setRoleTimes] = useState<Record<string, number>>({});
   const [slots, setSlots] = useState<Slot[]>([]);
   const [summary, setSummary] = useState("");
   const [finalizeOpen, setFinalizeOpen] = useState(false);
@@ -59,11 +60,13 @@ export function MeetingBuilder({ meetingId, clubId, canCancel, backHref }: { mee
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
 
   async function load() {
-    const [meetingData, memberData, curriculum] = await Promise.all([
+    const [meetingData, memberData, curriculum, settings] = await Promise.all([
       api<{ meeting: Meeting }>(`/meetings/${meetingId}`),
       api<{ members: MemberRow[] }>(`/clubs/${clubId}/members`),
       api<{ levels: { name: string; projects: { id: string; title: string }[] }[] }>("/curriculum"),
+      api<{ settings: { roleTimeLimits?: Record<string, number> } }>("/settings"),
     ]);
+    setRoleTimes(settings.settings.roleTimeLimits || {});
     setMeeting(meetingData.meeting);
     setSummary(meetingData.meeting.summary || "");
     setMembers(memberData.members.filter((row) => row.status === "ACTIVE"));
@@ -250,7 +253,7 @@ export function MeetingBuilder({ meetingId, clubId, canCancel, backHref }: { mee
         <section>
           <div className="mb-3 flex items-center justify-between">
             <h2 className="font-serif text-2xl">Agenda</h2>
-            <Button type="button" variant="outline" size="sm" onClick={() => { setSlots([...slots, { key: crypto.randomUUID(), role: "MOC", assigneeId: "", targetUserId: "", projectId: "", durationMin: "3" }]); setDirty(true); }}>Add item</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => { setSlots([...slots, { key: crypto.randomUUID(), role: "MOC", assigneeId: "", targetUserId: "", projectId: "", durationMin: String(roleTimes.MOC || 3) }]); setDirty(true); }}>Add item</Button>
           </div>
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
             <SortableContext items={slots.map((slot) => slot.key)} strategy={verticalListSortingStrategy}>
@@ -271,7 +274,7 @@ export function MeetingBuilder({ meetingId, clubId, canCancel, backHref }: { mee
                   >
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="flex flex-col gap-1 text-xs font-medium text-muted-foreground">Role
-                        <Select value={slot.role} onChange={(event) => update(index, { role: event.target.value, targetUserId: "", projectId: "" })}>
+                        <Select value={slot.role} onChange={(event) => update(index, { role: event.target.value, targetUserId: "", projectId: "", durationMin: String(roleTimes[event.target.value] || slot.durationMin || 3) })}>
                           {AGENDA_ROLES.map((role) => <option key={role} value={role}>{titleCase(role)}</option>)}
                         </Select>
                       </label>

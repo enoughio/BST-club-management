@@ -13,7 +13,7 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { ageOn, gradeLabel, nextBirthday } from "@/lib/child";
-import { feePeriodPhrase, titleCase, when } from "@/lib/format";
+import { feePeriodLabel, feePeriodPhrase, titleCase, when } from "@/lib/format";
 
 type MembershipRow = HqMember["memberships"][number] & {
   id: string;
@@ -217,7 +217,7 @@ function MembershipHistory({ user, open, onOpenChange }: { user: MemberDetail; o
                     {row.clubCity && <p className="text-xs text-muted-foreground">{row.clubCity}</p>}
                   </td>
                   <td className="p-3"><Badge className={membershipTone[row.status] || ""}>{titleCase(row.status)}</Badge></td>
-                  <td className="p-3">{row.feePeriod ? `${titleCase(row.feePeriod)} (${feePeriodPhrase(row.feePeriod)})` : "—"}</td>
+                  <td className="p-3">{row.feePeriod ? `${feePeriodLabel(row.feePeriod)} (${feePeriodPhrase(row.feePeriod)})` : "—"}</td>
                   <td className="p-3">{when(row.joinedAt)}</td>
                   <td className="p-3">{when(row.periodEndsAt)}</td>
                   <td className="p-3">{row.endedAt ? when(row.endedAt) : "—"}</td>

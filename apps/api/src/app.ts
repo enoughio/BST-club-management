@@ -5,6 +5,7 @@ import helmet from "helmet";
 import { errorMiddleware } from "./lib/http";
 import { getObject } from "./lib/storage";
 import { loadUser } from "./middleware/auth";
+import { allowedWebOrigins } from "./lib/origins";
 import { originGuard } from "./middleware/origin";
 import { applicationsRouter, webhookRouter } from "./routes/applications";
 import { auditRouter } from "./routes/audit";
@@ -26,7 +27,7 @@ export function createApp() {
   app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
   app.use(
     cors({
-      origin: process.env.WEB_ORIGIN || "http://localhost:3000",
+      origin: allowedWebOrigins(),
       credentials: true,
     }),
   );
@@ -75,3 +76,5 @@ export function createApp() {
   app.use(errorMiddleware);
   return app;
 }
+
+export default createApp();

@@ -2,7 +2,10 @@ import type { Prisma } from "@prisma/client";
 import { HttpError } from "./errors";
 import { sendMemberJoinedNote, sendSetPassword } from "./mailer";
 import { createAuthToken } from "./auth";
+import { assertMemberAge } from "./age";
 import { periodEndsAt } from "./dates";
+import { chargeAmount } from "./fees";
+import { currentClubAdmins } from "./access";
 import { notifyUser } from "./notify";
 import { blank, childProfileData } from "./child";
 import { prisma } from "./prisma";
@@ -62,6 +65,7 @@ export async function activatePaidApplication(applicationId: string, payment: Pa
 
     const form = (existing.formJson || {}) as Partial<ApplicationForm>;
     if (!form.name) throw new HttpError(400, "Complete the membership form before paying");
+    assertMemberAge(form.dateOfBirth);
     const email = existing.email.toLowerCase();
     const profile: Prisma.UserUpdateInput = {
       name: form.name,
@@ -101,8 +105,7 @@ export async function activatePaidApplication(applicationId: string, payment: Pa
 
     const started = new Date();
     const endsAt = periodEndsAt(started, existing.feePeriod);
-    const amount = existing.feePeriod === "QUARTERLY" ? existing.club.quarterlyFeeAmount : existing.club.membershipFeeAmount;
-    if (amount == null) throw new HttpError(400, "This club does not offer quarterly membership");
+    const amount = chargeAmount(existing.club, existing.feePeriod, existing.kind);
 
     await tx.membership.upsert({
       where: { userId_clubId: { userId: user.id, clubId: existing.clubId } },
@@ -166,24 +169,22 @@ export async function activatePaidApplication(applicationId: string, payment: Pa
     await notifyUser(result.userId, "Membership active", `Your membership at ${result.application.club.name} is active.`, "/me");
     try {
       const invitedBy = result.application.createdBy;
-      const admin = invitedBy
-        ? invitedBy
-        : (
-            await prisma.clubAdmin.findFirst({
-              where: { clubId: result.application.clubId, endedAt: null },
-              orderBy: { appointedAt: "desc" },
-              include: { user: { select: { name: true, email: true } } },
-            })
-          )?.user;
-      if (admin?.email) {
-        await sendMemberJoinedNote({
-          to: admin.email,
-          adminName: admin.name,
-          memberName: result.name,
-          memberEmail: result.email,
-          clubName: result.application.club.name,
-        });
-      }
+      const admins = invitedBy
+        ? [invitedBy]
+        : (await currentClubAdmins(result.application.clubId)).map((row) => row.user);
+      await Promise.all(
+        admins
+          .filter((admin) => admin.email)
+          .map((admin) =>
+            sendMemberJoinedNote({
+              to: admin.email,
+              adminName: admin.name,
+              memberName: result.name,
+              memberEmail: result.email,
+              clubName: result.application.club.name,
+            }),
+          ),
+      );
     } catch (error) {
       console.error(error);
     }

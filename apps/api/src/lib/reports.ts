@@ -121,56 +121,108 @@ export async function overviewReport(range: ReportRange = parseRange({})) {
   const engagementSince = new Date(until.getTime() - 30 * 86400000);
   const [
     clubRows,
-    memberships,
+    membershipByClubStatus,
+    growthByClub,
+    joinedRows,
+    activeMemberships,
     meetings,
     paidInRange,
-    invoiceCounts,
-    membershipCounts,
-    attendance,
-    invoices,
-    completedMeetings,
+    invoiceByClubStatus,
+    attendanceByMeeting,
     recentAttendance,
-    duesTotals,
   ] = await Promise.all([
     prisma.club.findMany({ select: { id: true, name: true, status: true }, orderBy: { name: "asc" } }),
-    prisma.membership.findMany({ select: { clubId: true, userId: true, status: true, joinedAt: true } }),
+    prisma.membership.groupBy({ by: ["clubId", "status"], _count: true }),
+    prisma.membership.groupBy({
+      by: ["clubId"],
+      where: { joinedAt: { gte: since, lte: until } },
+      _count: true,
+    }),
+    prisma.membership.findMany({
+      where: { joinedAt: { gte: since, lte: until } },
+      select: { joinedAt: true },
+    }),
+    prisma.membership.findMany({
+      where: { status: "ACTIVE" },
+      select: { clubId: true, userId: true },
+    }),
     prisma.meeting.findMany({
       where: { status: "COMPLETED", meetingDate: { gte: since, lte: until } },
-      select: { meetingDate: true, clubId: true },
+      select: { id: true, meetingDate: true, clubId: true },
     }),
     prisma.duesInvoice.aggregate({ where: { status: "PAID", paidAt: { gte: since, lte: until } }, _sum: { amount: true }, _count: true }),
-    Promise.all([
-      prisma.duesInvoice.count({ where: { status: "PAID" } }),
-      prisma.duesInvoice.count({ where: { status: "UNPAID" } }),
-      prisma.duesInvoice.count({ where: { status: "WAIVED" } }),
-    ]),
-    Promise.all([
-      prisma.membership.count({ where: { status: "ACTIVE" } }),
-      prisma.membership.count({ where: { status: "LAPSED" } }),
-      prisma.membership.count({ where: { status: "EXPIRED" } }),
-      prisma.membership.count({ where: { status: "REMOVED" } }),
-    ]),
-    prisma.attendance.findMany({
-      where: { meeting: { status: "COMPLETED", meetingDate: { gte: since, lte: until } } },
-      select: { present: true, meeting: { select: { clubId: true } } },
+    prisma.duesInvoice.groupBy({
+      by: ["clubId", "status"],
+      _count: true,
+      _sum: { amount: true },
     }),
-    prisma.duesInvoice.findMany({ select: { clubId: true, status: true, amount: true } }),
-    prisma.meeting.count({ where: { status: "COMPLETED", meetingDate: { gte: since, lte: until } } }),
+    prisma.attendance.groupBy({
+      by: ["meetingId", "present"],
+      where: { meeting: { status: "COMPLETED", meetingDate: { gte: since, lte: until } } },
+      _count: true,
+    }),
     prisma.attendance.findMany({
       where: { present: true, meeting: { status: "COMPLETED", meetingDate: { gte: engagementSince, lte: until } } },
       select: { userId: true, meeting: { select: { clubId: true } } },
     }),
-    Promise.all([
-      prisma.duesInvoice.aggregate({ where: { status: "PAID" }, _sum: { amount: true } }),
-      prisma.duesInvoice.aggregate({ where: { status: "UNPAID" }, _sum: { amount: true }, _count: true }),
-    ]),
   ]);
 
-  const [paidCount, unpaidCount, waivedCount] = invoiceCounts;
-  const [activeMembers, lapsed, expired, removed] = membershipCounts;
+  let activeMembers = 0;
+  let lapsed = 0;
+  let expired = 0;
+  let removed = 0;
+  const membersByClub = new Map<string, number>();
+  for (const row of membershipByClubStatus) {
+    if (row.status === "ACTIVE") {
+      activeMembers += row._count;
+      membersByClub.set(row.clubId, (membersByClub.get(row.clubId) || 0) + row._count);
+    } else if (row.status === "LAPSED") lapsed += row._count;
+    else if (row.status === "EXPIRED") expired += row._count;
+    else if (row.status === "REMOVED") removed += row._count;
+  }
   const former = lapsed + expired + removed;
   const retentionBase = activeMembers + former;
+
+  const growthCountByClub = new Map(growthByClub.map((row) => [row.clubId, row._count]));
+
+  let paidCount = 0;
+  let unpaidCount = 0;
+  let waivedCount = 0;
+  let collectedMinor = 0;
+  let outstandingMinor = 0;
+  const invoicesByClub = new Map<string, { paid: number; unpaid: number; outstanding: number }>();
+  for (const row of invoiceByClubStatus) {
+    const clubInvoices = invoicesByClub.get(row.clubId) || { paid: 0, unpaid: 0, outstanding: 0 };
+    if (row.status === "PAID") {
+      paidCount += row._count;
+      collectedMinor += row._sum.amount || 0;
+      clubInvoices.paid += row._count;
+    } else if (row.status === "UNPAID") {
+      unpaidCount += row._count;
+      outstandingMinor += row._sum.amount || 0;
+      clubInvoices.unpaid += row._count;
+      clubInvoices.outstanding += row._sum.amount || 0;
+    } else if (row.status === "WAIVED") {
+      waivedCount += row._count;
+    }
+    invoicesByClub.set(row.clubId, clubInvoices);
+  }
   const duesBase = paidCount + unpaidCount;
+
+  const meetingClub = new Map(meetings.map((row) => [row.id, row.clubId]));
+  const meetingsByClub = new Map<string, number>();
+  for (const row of meetings) {
+    meetingsByClub.set(row.clubId, (meetingsByClub.get(row.clubId) || 0) + 1);
+  }
+  const attendanceByClub = new Map<string, { total: number; present: number }>();
+  for (const row of attendanceByMeeting) {
+    const clubId = meetingClub.get(row.meetingId);
+    if (!clubId) continue;
+    const current = attendanceByClub.get(clubId) || { total: 0, present: 0 };
+    current.total += row._count;
+    if (row.present) current.present += row._count;
+    attendanceByClub.set(clubId, current);
+  }
 
   const clubStatus = CLUB_STATUSES.map((status) => ({
     status,
@@ -179,38 +231,37 @@ export async function overviewReport(range: ReportRange = parseRange({})) {
 
   // Engagement: active members who were present at least once in the 30 days before the range end.
   const engagedKeys = new Set(recentAttendance.map((row) => `${row.meeting.clubId}:${row.userId}`));
-  const activeRows = memberships.filter((row) => row.status === "ACTIVE");
-  const engaged = activeRows.filter((row) => engagedKeys.has(`${row.clubId}:${row.userId}`)).length;
+  const engaged = activeMemberships.filter((row) => engagedKeys.has(`${row.clubId}:${row.userId}`)).length;
+  const engagedByClub = new Map<string, number>();
+  for (const row of activeMemberships) {
+    if (!engagedKeys.has(`${row.clubId}:${row.userId}`)) continue;
+    engagedByClub.set(row.clubId, (engagedByClub.get(row.clubId) || 0) + 1);
+  }
 
   const clubComparison = clubRows.map((club) => {
-    const rows = memberships.filter((row) => row.clubId === club.id);
-    const clubActive = rows.filter((row) => row.status === "ACTIVE");
-    const clubAttendance = attendance.filter((row) => row.meeting.clubId === club.id);
-    const present = clubAttendance.filter((row) => row.present).length;
-    const clubInvoices = invoices.filter((row) => row.clubId === club.id);
-    const paidInvoices = clubInvoices.filter((row) => row.status === "PAID").length;
-    const unpaidInvoices = clubInvoices.filter((row) => row.status === "UNPAID").length;
-    const ratioBase = paidInvoices + unpaidInvoices;
+    const clubAttendance = attendanceByClub.get(club.id) || { total: 0, present: 0 };
+    const clubInvoices = invoicesByClub.get(club.id) || { paid: 0, unpaid: 0, outstanding: 0 };
+    const ratioBase = clubInvoices.paid + clubInvoices.unpaid;
     return {
       id: club.id,
       name: club.name,
       status: club.status,
-      members: clubActive.length,
-      attendanceAverage: clubAttendance.length ? present / clubAttendance.length : 0,
-      duesPaidRatio: ratioBase ? paidInvoices / ratioBase : 0,
-      growth: rows.filter((row) => row.joinedAt >= since && row.joinedAt <= until).length,
-      meetings: meetings.filter((row) => row.clubId === club.id).length,
-      engaged: clubActive.filter((row) => engagedKeys.has(`${club.id}:${row.userId}`)).length,
-      outstandingMinor: clubInvoices.filter((row) => row.status === "UNPAID").reduce((sum, row) => sum + row.amount, 0),
+      members: membersByClub.get(club.id) || 0,
+      attendanceAverage: clubAttendance.total ? clubAttendance.present / clubAttendance.total : 0,
+      duesPaidRatio: ratioBase ? clubInvoices.paid / ratioBase : 0,
+      growth: growthCountByClub.get(club.id) || 0,
+      meetings: meetingsByClub.get(club.id) || 0,
+      engaged: engagedByClub.get(club.id) || 0,
+      outstandingMinor: clubInvoices.outstanding,
     };
   });
 
   const byAttendance = [...clubComparison].filter((row) => row.meetings > 0).sort((a, b) => b.attendanceAverage - a.attendanceAverage).slice(0, 3);
   const byGrowth = [...clubComparison].sort((a, b) => b.growth - a.growth || b.members - a.members).slice(0, 3);
 
-  const joinedDates = memberships.filter((row) => row.joinedAt >= since && row.joinedAt <= until).map((row) => row.joinedAt);
-  const growthCounts = countInto(buckets, joinedDates);
+  const growthCounts = countInto(buckets, joinedRows.map((row) => row.joinedAt));
   const meetingCounts = countInto(buckets, meetings.map((row) => row.meetingDate));
+  const completedMeetings = meetings.length;
 
   return {
     range: { from: range.from.toISOString(), to: range.to.toISOString(), granularity: weekly ? "week" : "month" },
@@ -239,9 +290,9 @@ export async function overviewReport(range: ReportRange = parseRange({})) {
       unpaid: unpaidCount,
       waived: waivedCount,
       paidRatio: duesBase ? paidCount / duesBase : 0,
-      collectedMinor: duesTotals[0]._sum.amount || 0,
-      outstandingMinor: duesTotals[1]._sum.amount || 0,
-      outstandingCount: duesTotals[1]._count,
+      collectedMinor,
+      outstandingMinor,
+      outstandingCount: unpaidCount,
     },
     topClubs: { byAttendance, byGrowth },
     clubComparison,
@@ -298,7 +349,13 @@ export async function activityFeed(limit = 40) {
       where: { status: { in: ["EXPIRED", "LAPSED"] } },
       orderBy: { updatedAt: "desc" },
       take: 15,
-      include: { user: { select: { name: true } }, club: { select: { id: true, name: true } } },
+      select: {
+        id: true,
+        status: true,
+        updatedAt: true,
+        user: { select: { name: true } },
+        club: { select: { id: true, name: true } },
+      },
     }),
   ]);
   const clubIds = new Set<string>();
@@ -311,9 +368,15 @@ export async function activityFeed(limit = 40) {
     if (log.entityType === "User") userIds.add(log.entityId);
   }
   const [clubs, meetings, users] = await Promise.all([
-    prisma.club.findMany({ where: { id: { in: [...clubIds] } }, select: { id: true, name: true } }),
-    prisma.meeting.findMany({ where: { id: { in: [...meetingIds] } }, select: { id: true, title: true, club: { select: { id: true, name: true } } } }),
-    prisma.user.findMany({ where: { id: { in: [...userIds] } }, select: { id: true, name: true } }),
+    clubIds.size
+      ? prisma.club.findMany({ where: { id: { in: [...clubIds] } }, select: { id: true, name: true } })
+      : Promise.resolve([] as { id: string; name: string }[]),
+    meetingIds.size
+      ? prisma.meeting.findMany({ where: { id: { in: [...meetingIds] } }, select: { id: true, title: true, club: { select: { id: true, name: true } } } })
+      : Promise.resolve([] as { id: string; title: string; club: { id: string; name: string } }[]),
+    userIds.size
+      ? prisma.user.findMany({ where: { id: { in: [...userIds] } }, select: { id: true, name: true } })
+      : Promise.resolve([] as { id: string; name: string }[]),
   ]);
   const clubName = new Map(clubs.map((row) => [row.id, row.name]));
   const meetingInfo = new Map(meetings.map((row) => [row.id, row]));
@@ -432,16 +495,19 @@ export async function drilldown(kind: string, range: ReportRange) {
 }
 
 export async function clubHealth(clubId: string) {
-  const club = await prisma.club.findUnique({ where: { id: clubId } });
-  if (!club) return null;
   const now = new Date();
   const quarterStart = new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1);
-  const [activeMembers, meetings, attendance, invoices, totalMembers, meetingsThisQuarter] = await Promise.all([
+  const [club, activeMembers, completedMeetings, attendanceGroups, invoices, totalMembers, meetingsThisQuarter] = await Promise.all([
+    prisma.club.findUnique({
+      where: { id: clubId },
+      select: { id: true, name: true, city: true, status: true },
+    }),
     prisma.membership.count({ where: { clubId, status: "ACTIVE" } }),
-    prisma.meeting.findMany({ where: { clubId, status: "COMPLETED" }, select: { id: true } }),
-    prisma.attendance.findMany({
+    prisma.meeting.count({ where: { clubId, status: "COMPLETED" } }),
+    prisma.attendance.groupBy({
+      by: ["present"],
       where: { meeting: { clubId, status: "COMPLETED" } },
-      select: { present: true },
+      _count: true,
     }),
     prisma.duesInvoice.groupBy({
       by: ["status"],
@@ -452,16 +518,18 @@ export async function clubHealth(clubId: string) {
     prisma.membership.count({ where: { clubId } }),
     prisma.meeting.count({ where: { clubId, status: "COMPLETED", meetingDate: { gte: quarterStart } } }),
   ]);
-  const present = attendance.filter((row) => row.present).length;
+  if (!club) return null;
+  const present = attendanceGroups.find((row) => row.present)?._count || 0;
+  const attendanceTotal = attendanceGroups.reduce((sum, row) => sum + row._count, 0);
   const paid = invoices.find((row) => row.status === "PAID");
   const unpaid = invoices.find((row) => row.status === "UNPAID");
   return {
     club: { id: club.id, name: club.name, city: club.city, status: club.status },
     activeMembers,
     totalMembers,
-    completedMeetings: meetings.length,
+    completedMeetings,
     meetingsThisQuarter,
-    attendanceRate: attendance.length ? present / attendance.length : 0,
+    attendanceRate: attendanceTotal ? present / attendanceTotal : 0,
     paidInvoices: paid?._count || 0,
     unpaidInvoices: unpaid?._count || 0,
     duesCollectedMinor: paid?._sum.amount || 0,

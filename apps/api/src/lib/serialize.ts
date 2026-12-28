@@ -71,9 +71,8 @@ export function userCore(user: Pick<User, "id" | "email" | "name" | "phone" | "d
 }
 
 export async function sessionFor(userId: string) {
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: userSelect });
-  if (!user) return null;
-  const [memberships, admins, offices] = await Promise.all([
+  const [user, memberships, admins, offices] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: userSelect }),
     prisma.membership.findMany({
       where: { userId },
       include: { club: { select: { id: true, name: true, slug: true } } },
@@ -88,6 +87,7 @@ export async function sessionFor(userId: string) {
       include: { club: { select: { id: true, name: true } } },
     }),
   ]);
+  if (!user) return null;
   return {
     ...userCore(user),
     memberships: memberships.map((row) => ({

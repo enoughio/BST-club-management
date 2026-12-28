@@ -37,6 +37,7 @@ enum ApplicationStatus {
 
 enum FeePeriod {
   ANNUAL
+  HALF_YEAR
   QUARTERLY
 }
 
@@ -188,6 +189,7 @@ model User {
   memberProjects      MemberProject[]         @relation("ProjectOwner")
   evaluationsGiven    MemberProject[]         @relation("Evaluator")
   certificates        Certificate[]
+  levelCompletions    LevelCompletion[]
   invoices            DuesInvoice[]
   eventRegistrations  EventRegistration[]
   announcements       Announcement[]
@@ -235,7 +237,9 @@ model Club {
   charterDate            DateTime
   status                 ClubStatus @default(ACTIVE)
   membershipFeeAmount    Int
+  halfYearFeeAmount      Int?
   quarterlyFeeAmount     Int?
+  registrationFeeAmount  Int?
   currency               String     @default("INR")
   electionIntervalMonths Int
   nextElectionAt         DateTime
@@ -452,6 +456,7 @@ model Meeting {
 
   @@index([clubId, meetingDate])
   @@index([clubId, status])
+  @@index([status, meetingDate])
 }
 
 model AgendaItem {
@@ -520,10 +525,11 @@ model Attendance {
 }
 
 model Level {
-  id       String    @id @default(cuid())
-  number   Int       @unique
-  name     String
-  projects Project[]
+  id          String             @id @default(cuid())
+  number      Int                @unique
+  name        String
+  projects    Project[]
+  completions LevelCompletion[]
 }
 
 model Project {
@@ -534,6 +540,8 @@ model Project {
   title               String
   description         String?
   evaluationCriteria  String?
+  /// Days a member has to finish this project after starting it. Null means no deadline.
+  deadlineDays        Int?
   materials           ProjectMaterial[]
   memberProjects MemberProject[]
   agendaItems AgendaItem[]
@@ -574,6 +582,8 @@ model MemberProject {
   projectId   String
   project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   selectedAt  DateTime  @default(now())
+  dueAt       DateTime?
+  droppedAt   DateTime?
   score       Int?
   feedback    String?
   approved    Boolean   @default(false)
@@ -585,6 +595,18 @@ model MemberProject {
   certificate Certificate?
 
   @@unique([userId, projectId])
+}
+
+model LevelCompletion {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  levelId     String
+  level       Level    @relation(fields: [levelId], references: [id], onDelete: Cascade)
+  completedAt DateTime @default(now())
+
+  @@unique([userId, levelId])
+  @@index([userId, completedAt])
 }
 
 model Certificate {
@@ -617,6 +639,7 @@ model DuesInvoice {
   @@index([userId])
   @@index([clubId, status])
   @@index([razorpayOrderId])
+  @@index([status, paidAt])
 }
 
 model Event {
@@ -724,6 +747,8 @@ model OrgSettings {
   defaultCurrency  String  @default("INR")
   supportEmail     String?
   requireGuideFile Boolean @default(true)
+  /// Minutes on stage for each meeting role. Keys are AgendaRole names.
+  roleTimeLimits   Json?
 }
 
 model AuditLog {
